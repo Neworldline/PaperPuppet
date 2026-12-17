@@ -63,14 +63,14 @@ const SOPP_GLOBALS = Object.freeze([
 	'sopp_applyConfig', 'sopp_getConfig',
 	'sopp_nowis', 'sopp_realnow',
 	'sopp_setEmotion', 'sopp_clearEmotion', 'sopp_getEmotion',
-	'sopp_setExpression', 'sopp_listExpressions', 'getExpressionMap',
+	'sopp_setExpression', 'sopp_listExpressions', 'sopp_getExpressionMap',
 	'sopp_applyContent', 'sopp_say',
 	'sopp_setBone', 'sopp_setBoneGroup', 'sopp_rotateBone', 'sopp_rotateBoneGroup',
 	'sopp_flipGroupX', 'sopp_getSkeleton', 'sopp_resetSkeleton',
 	'sopp_getGazeMode', 'sopp_setGazeMode', 'sopp_getGazeParams', 'sopp_setGazeParams',
 	'sopp_getGazeState', 'sopp_setPointer', 'sopp_clearPointer',
 	'sopp_lookAt', 'sopp_clearLookAt', 'sopp_setIgnoreMouse', 'sopp_getIgnoreMouse',
-	'sopp_setCanvasSize', 'sopp_dialogue_next', 'sopp_dialogue_prev',
+	'sopp_setCanvasSize', 'sopp_dialogue_next', 'sopp_dialogue_prev', 'sopp_dialogue_move',
 	'sopp_dialogue_close', 'sopp_dialogue_hide', 'sopp_dialogue_show',
 	'sopp_bbcode2html', 'sopp_getContainerId', 'sopp', '__sopp'
 ]);
@@ -150,7 +150,7 @@ function pageConfig() {
 
 async function bootOnce({ configPatch = null, forced = null, character = null } = {}) {
 	const diskConfig = await readOptional(PATHS.config, {});
-	const config = mergeConfig(mergeConfig(DEFAULT_CONFIG, diskConfig), pageConfig(), configPatch || {});
+	const config = mergeConfig(mergeConfig(mergeConfig(DEFAULT_CONFIG, diskConfig), pageConfig()), configPatch || {});
 	let forcedParts = forced || null;
 
 	const loadText = (p) => fetchText(p);

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.psd   -text
+*.png   -text
+*.jpg   -text
+*.gif   -text

@@ -1,0 +1,5538 @@
+diff --git a/js/action-engine.js b/js/action-engine.js
+index 1412cbe..ea15ab0 100644
+--- a/js/action-engine.js
++++ b/js/action-engine.js
+@@ -1,8 +1,63 @@
++/**
++ * @file js/action-engine.js
++ *
++ * 【文件用途】
++ * 实现「纸偶 / SOPP」的动作与动画调度引擎（`ActionEngine`）。
++ * 统一编排常驻循环动画（`autoplay`）、开场动画队列（`intro`）、一次性动作（`action`）以及
++ * 指针拖拽交互动作（`drag` / `input`），并在每一帧通过 `./animation-engine.js` 求值后写入宿主提供的变换片段存储。
++ *
++ * 【核心功能】
++ * 1. 四类动画实例统一生命周期管理（按片段前缀隔离）：
++ *    - `autoplay:<clipId>`：由 `animations.play` 启动的常驻循环动画；
++ *    - `intro:<index>`：由 `persona.introAnimation` 驱动的串行开场动画；
++ *    - `action:<name>`：按钮/触发器/API 播放的一次性动作，支持 `exclusive`（默认 `true`）互斥队列排队；
++ *    - `input:<name>:<clipId>`：拖拽交互实时驱动的多轨输入动画（支持 `dx`/`dy`/`travel`/`press`/`wave`），松手后可平滑回弹归零（`release:`）或原地冻结保持（`hold:`）。
++ * 2. 指针状态机（`pointerDown` / `pointerMove` / `pointerUp` / `pointerCancel`）：区分轻触点击（未超过 `startThresholdPx` 返回 `'tap'`）与拖拽动作（超过阈值进入拖拽态）。
++ * 3. `onStart` / `onStop` 情绪与台词联动钩子（`_performCue`）：在动作开始/结束时自动执行表情恢复（`restore`）、表情切换（`emotion`）和台词派发（`lines`）。
++ *
++ * 【运行方法】
++ * 本文件不直接操作 DOM，通过构造参数 `ctx` 回调与 `js/character-model.js` 解耦对接。
++ * 在 `CharacterModel` 的 `requestAnimationFrame` 主循环中每帧调用 `actions.update(t)`：
++ * ```js
++ * import { ActionEngine } from './action-engine.js';
++ * const engine = new ActionEngine({ actions: actionsSpec.actions, clips: animations.clips, play: animations.play, ctx });
++ * engine.startAutoplay();
++ * engine.update(elapsedMs);
++ * ```
++ *
++ * 【注意事项】
++ * - 构造阶段会校验 `actions` 中引用的 `clipId` 是否存在于 `clips` 表中，引用不存在片段的动作定义会被静默过滤。
++ * - `onStop` 钩子内字段按固定顺序执行：`restore`（默认除非 `restore === false` 均恢复动作开始前表情；`cancel` 取消拖拽时强制恢复）→ `emotion` → `lines`，后者可覆盖前者设定的表情。
++ * - 拖拽松手且 `holdOnRelease === true` 时，对应变换片段会改名为 `hold:<name>:<clipId>` 留在 `SegmentStore` 中且从 `this.instances` 移除，不再参与帧更新。
++ * - `cancelAll()` 会清空排队、开场队列、一次性动作与拖拽态，但会特意保留 `kind === 'loop'` 的常驻自动播放动画。
++ */
++
+ import { isKeyframeMap, resolveFrames, evaluateAxis, progressOf, clipDuration, channelsToTransform } from './animation-engine.js';
+ 
++/**
++ * 将数值限制在闭区间 `[lo, hi]` 内。
++ *
++ * @param {number} v - 输入值。
++ * @param {number} lo - 下界。
++ * @param {number} hi - 上界。
++ * @returns {number} 钳制后的数值。
++ */
+ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
++/**
++ * 三次 Hermite 平滑缓动函数，用于拖拽释放阶段从冻结进度平滑回弹至 `0`。
++ *
++ * @param {number} p - 释放阶段归一化进度 `[0, 1]`。
++ * @returns {number} 平滑进度 `[0, 1]`。
++ */
+ const smooth = (p) => p * p * (3 - 2 * p);
+ 
++/**
++ * 从动作定义中提取指定生命周期阶段（`onStart` 或 `onStop`）的联动提示配置。
++ *
++ * @param {Object | null} def - 动作定义对象。
++ * @param {'start'|'end'} phase - 生命周期阶段。
++ * @returns {{ emotion: *, lines: *, restore: boolean | undefined } | null} 规范化后的联动配置；无动作定义时返回 `null`。
++ */
+ function cueOf(def, phase) {
+ 	if (!def) return null;
+ 	const raw = def[phase === 'start' ? 'onStart' : 'onStop'];
+@@ -12,7 +67,19 @@ function cueOf(def, phase) {
+ 	return { emotion: raw.emotion, lines: raw.lines, restore: raw.restore };
+ }
+ 
++/**
++ * 动作与动画调度引擎。
++ */
+ export class ActionEngine {
++	/**
++	 * 初始化动作调度引擎，包装事件发射器以注入 `onStart`/`onStop` 联动，并过滤有效的动作定义表。
++	 *
++	 * @param {Object} opts - 初始化参数。
++	 * @param {Record<string, Object>} [opts.actions] - `actions.json` 中的 `actions` 定义映射表。
++	 * @param {Record<string, Object>} [opts.clips] - `animations.json` 中的 `clips` 关键帧片段映射表。
++	 * @param {string[]} [opts.play] - `animations.json` 中的常驻循环动画 `clipId` 列表。
++	 * @param {Object} [opts.ctx] - 宿主上下文适配接口（需提供 `resolveTarget`/`baseOf`/`centerOf`/`writeSegment`/`removeSegments`/`renameSegments`/`now`/`rect`/`getExpression`/`setExpression`/`say`/`emit`）。
++	 */
+ 	constructor({ actions, clips, play, ctx }) {
+ 		this.clips = clips || {};
+ 		this.ctx = ctx || {};
+@@ -25,6 +92,7 @@ export class ActionEngine {
+ 		this.dragName = null;
+ 		this.dragState = null;
+ 
++		// 包装宿主 emit，确保任意动作的 start / end 事件触发前先执行对应的 onStart / onStop 联动
+ 		const rawEmit = typeof this.ctx.emit === 'function' ? this.ctx.emit.bind(this.ctx) : null;
+ 		this.ctx.emit = (phase, name, extra = {}) => {
+ 			if (phase === 'start' || phase === 'end') {
+@@ -35,6 +103,7 @@ export class ActionEngine {
+ 		this.emit = this.ctx.emit;
+ 
+ 		
++		// 校验并筛除引用了不存在 clip 的动作定义（拖拽动作会过滤掉无效 clip，全空则跳过）
+ 		const defs = Object.create(null);
+ 		for (const [name, raw] of Object.entries(actions || {})) {
+ 			if (!raw || typeof raw !== 'object') continue;
+@@ -53,6 +122,11 @@ export class ActionEngine {
+ 		this._autoplayIds = Array.isArray(play) ? [...play] : [];
+ 	}
+ 
++	/**
++	 * 启动所有在 `animations.play` 中声明的常驻循环动画实例（已运行的不会重复创建）。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	startAutoplay() {
+ 		for (const clipId of this._autoplayIds) {
+ 			const prefix = `autoplay:${clipId}`;
+@@ -61,17 +135,51 @@ export class ActionEngine {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 按名称获取已校验通过的动作定义。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @returns {Object | null} 动作定义对象；不存在返回 `null`。
++	 */
+ 	getDef(name) { return this.defs[name] || null; }
++	/**
++	 * 返回全部有效动作的 `{ name, def }` 列表。
++	 *
++	 * @returns {Array<{ name: string, def: Object }>} 动作定义列表。
++	 */
+ 	list() { return Object.entries(this.defs).map(([name, def]) => ({ name, def })); }
++	/**
++	 * 筛选出声明了 `ui.button` 为真的动作列表，供宿主生成界面快捷按钮。
++	 *
++	 * @returns {Array<{ name: string, def: Object }>} 需要渲染按钮的动作列表。
++	 */
+ 	buttons() { return this.list().filter(({ def }) => def.ui?.button); }
++	/**
++	 * 筛选出全部拖拽交互型动作定义。
++	 *
++	 * @returns {Array<{ name: string, def: Object }>} 包含 `drag` 配置的动作列表。
++	 */
+ 	dragDefs() { return this.list().filter(({ def }) => !!def.drag); }
+ 
++	/**
++	 * 查找动作在触发联动钩子时对应的运行状态对象（包含 `startExpression`、`forceRestore` 等字段）。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @returns {Object | null} 动作运行态或拖拽状态对象。
++	 */
+ 	_cueState(name) {
+ 		return this.instances.get(`action:${name}`)
+ 			|| this._cueStates.get(name)
+ 			|| (this.dragState?.name === name ? this.dragState : null);
+ 	}
+ 
++	/**
++	 * 执行动作在 `start` 或 `end` 阶段的联动指令：依次尝试恢复初始表情、设置目标表情、派发台词。
++	 *
++	 * @param {Object | null} def - 动作定义对象。
++	 * @param {'start'|'end'} phase - 触发阶段。
++	 * @param {Object | null} state - 当前动作实例或拖拽状态。
++	 */
+ 	_performCue(def, phase, state) {
+ 		const cue = cueOf(def, phase);
+ 		if (!cue) return;
+@@ -91,6 +199,15 @@ export class ActionEngine {
+ 		}
+ 	}
+ 
++	/**
++	 * 根据 `clipId` 解析关键帧轨道并创建运行中动画实例，登记到 `this.instances`。
++	 *
++	 * @param {string} clipId - `animations.clips` 中的片段键名。
++	 * @param {string} prefix - 实例键与 `SegmentStore` 片段前缀（如 `'action:nod'`）。
++	 * @param {'loop'|'once'|'input'|'frozen'} mode - 进度驱动模式。
++	 * @param {Object} [opts={}] - 附加运行元信息（`kind`、`name`、`def`、`startAt`、`input`、`startExpression`）。
++	 * @returns {Object | null} 新建的动画实例；若片段无效或没有任何可解析的目标轨道则返回 `null`。
++	 */
+ 	_makeInstance(clipId, prefix, mode, opts = {}) {
+ 		const clip = this.clips[clipId];
+ 		if (!clip || !isKeyframeMap(clip.keyframes)) return null;
+@@ -125,6 +242,13 @@ export class ActionEngine {
+ 		return inst;
+ 	}
+ 
++	/**
++	 * 按指定进度求值实例的所有轨道，并将生成的 SVG transform 片段写入宿主 `SegmentStore`。
++	 *
++	 * @param {Object} inst - 动画运行实例。
++	 * @param {number} progress - 当前轨道进度值。
++	 * @returns {number} 写入时使用的进度值。
++	 */
+ 	_writeInstance(inst, progress) {
+ 		inst.lastProgress = progress;
+ 		const easing = inst.clip.timing?.easing;
+@@ -136,11 +260,23 @@ export class ActionEngine {
+ 		return progress;
+ 	}
+ 
++	/**
++	 * 从实例表注销动画实例，并默认一并清理其写入 `SegmentStore` 的全部变换片段。
++	 *
++	 * @param {Object} inst - 待移除的动画实例。
++	 * @param {{ keepSegments?: boolean }} [opts={}] - 设为 `{ keepSegments: true }` 时保留已写入的变换片段。
++	 */
+ 	_removeInstance(inst, { keepSegments = false } = {}) {
+ 		if (!keepSegments) this.ctx.removeSegments(inst.prefix);
+ 		this.instances.delete(inst.key);
+ 	}
+ 
++	/**
++	 * 主帧更新函数：推进所有活动动画实例（循环/一次性/拖拽输入/释放回弹），
++	 * 节流派发拖拽 `move` 事件，并推进互斥动作队列与开场动画队列。
++	 *
++	 * @param {number} t - 当前模型运行时间轴时间戳（毫秒）。
++	 */
+ 	update(t) {
+ 		for (const inst of [...this.instances.values()]) {
+ 			if (inst.phase === 'releasing') {
+@@ -178,6 +314,12 @@ export class ActionEngine {
+ 		this._drainIntro(t);
+ 	}
+ 
++	/**
++	 * 处理一次性动画实例播完后的收尾分发（区分普通动作、开场动画与通用一次片段）。
++	 *
++	 * @param {Object} inst - 已到达终点的动画实例。
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 */
+ 	_finishOneShot(inst, t) {
+ 		if (inst.kind === 'action') {
+ 			this._endAction(inst, t, 'complete');
+@@ -189,6 +331,13 @@ export class ActionEngine {
+ 		}
+ 	}
+ 
++	/**
++	 * 结束一次性动作实例：移除片段、通过临时缓存向 `onStop` 钩子传递开始表情上下文、触发 `end` 事件并拉起队列下一动作。
++	 *
++	 * @param {Object} inst - 动作实例。
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @param {'complete'|'stop'} reason - 结束原因。
++	 */
+ 	_endAction(inst, t, reason) {
+ 		this._cueStates.set(inst.name, inst);
+ 		this._removeInstance(inst);
+@@ -197,6 +346,11 @@ export class ActionEngine {
+ 		this._drainQueue(t);
+ 	}
+ 
++	/**
++	 * 检查当前是否已有处于播放中的互斥型一次性动作（`def.exclusive !== false`）。
++	 *
++	 * @returns {boolean} 存在互斥动作运行中返回 `true`。
++	 */
+ 	_hasExclusive() {
+ 		for (const inst of this.instances.values()) {
+ 			if (inst.kind === 'action' && inst.def?.exclusive !== false) return true;
+@@ -204,6 +358,14 @@ export class ActionEngine {
+ 		return false;
+ 	}
+ 
++	/**
++	 * 播放指定名称的一次性动作；若该动作与当前正在运行的互斥动作冲突，则自动排入等待队列。
++	 * 拖拽交互动作不可通过本方法直接播放。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @param {number} [t] - 启动时间戳（毫秒），省略时取 `ctx.now()`。
++	 * @returns {boolean} 成功立即播放或已入队返回 `true`；动作不存在或为拖拽型返回 `false`。
++	 */
+ 	play(name, t) {
+ 		const def = this.getDef(name);
+ 		if (!def || def.drag) return false;
+@@ -215,6 +377,13 @@ export class ActionEngine {
+ 		return this._startAction(name, at);
+ 	}
+ 
++	/**
++	 * 立即实例化并启动一个一次性动作，写入第 0 帧变换并触发 `start` 事件。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @param {number} t - 启动时间戳（毫秒）。
++	 * @returns {boolean} 启动成功返回 `true`。
++	 */
+ 	_startAction(name, t) {
+ 		const def = this.getDef(name);
+ 		if (!def) return false;
+@@ -228,6 +397,11 @@ export class ActionEngine {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 当没有运行中的互斥动作时，从排队队列头部取出并启动下一个有效动作。
++	 *
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 */
+ 	_drainQueue(t) {
+ 		while (this.queue.length && !this._hasExclusive()) {
+ 			const next = this.queue.shift();
+@@ -236,12 +410,23 @@ export class ActionEngine {
+ 		}
+ 	}
+ 
++	/**
++	 * 装填开场动画片段队列并立刻尝试启动首个片段（各片段按数组顺序串行播放）。
++	 *
++	 * @param {string[]} ids - 待依次播放的 `clipId` 数组。
++	 * @returns {number} 启动首个片段后队列中剩余待播片段数量。
++	 */
+ 	playIntro(ids) {
+ 		this.introQueue = Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [];
+ 		this._drainIntro(this.ctx.now?.() ?? 0);
+ 		return this.introQueue.length;
+ 	}
+ 
++	/**
++	 * 在当前没有正在播放的 `intro` 实例时，从开场队列取出下一条有效片段启动（无效片段会自动跳过）。
++	 *
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 */
+ 	_drainIntro(t) {
+ 		if (this.introQueue.length === 0) return;
+ 		if ([...this.instances.values()].some((i) => i.kind === 'intro')) return;
+@@ -253,6 +438,13 @@ export class ActionEngine {
+ 		else this._drainIntro(t);
+ 	}
+ 
++	/**
++	 * 手动停止指定名称的动作：依次尝试结束进行中的拖拽动作、中止正在播放的一次性动作，或将其从排队队列中移除。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @param {{ t?: number }} [opts={}] - 可选时间戳配置。
++	 * @returns {boolean} 命中并终止/移除了目标动作返回 `true`，否则返回 `false`。
++	 */
+ 	end(name, opts = {}) {
+ 		if (this.dragName === name) {
+ 			this._endDrag(opts.t ?? this.ctx.now?.() ?? 0, 'release');
+@@ -269,6 +461,13 @@ export class ActionEngine {
+ 		return false;
+ 	}
+ 
++	/**
++	 * 判断命中信息是否符合触发器声明的任意条件（`regions`、`layers` 或 `parts` 三者满足其一即可）。
++	 *
++	 * @param {{ region?: string | null, layerIds?: string[], partHrefs?: string[] }} hit - 指针命中结果。
++	 * @param {{ regions?: string[], layers?: string[], parts?: string[] } | null} tr - 动作触发器配置。
++	 * @returns {boolean} 命中返回 `true`。
++	 */
+ 	_matchTrigger(hit, tr) {
+ 		if (!tr) return false;
+ 		if (tr.regions?.length && hit.region && tr.regions.includes(hit.region)) return true;
+@@ -277,15 +476,35 @@ export class ActionEngine {
+ 		return false;
+ 	}
+ 
++	/**
++	 * 查找首个触发器匹配本次指针命中的拖拽交互动作。
++	 *
++	 * @param {{ region?: string | null, layerIds?: string[], partHrefs?: string[] }} hit - 指针命中信息。
++	 * @returns {{ name: string, def: Object } | null} 匹配的拖拽动作条目，未命中返回 `null`。
++	 */
+ 	resolveDragTarget(hit) {
+ 		return this.dragDefs().find(({ def }) => this._matchTrigger(hit, def.drag.trigger)) || null;
+ 	}
+ 
++	/**
++	 * 查找首个触发器匹配本次指针命中的一次性点击动作。
++	 *
++	 * @param {{ region?: string | null, layerIds?: string[], partHrefs?: string[] }} hit - 指针命中信息。
++	 * @returns {{ name: string, def: Object } | null} 匹配的一次性动作条目，未命中返回 `null`。
++	 */
+ 	resolveOneShot(hit) {
+ 		return this.list().find(({ def }) =>
+ 			!def.drag && this._matchTrigger(hit, def.trigger)) || null;
+ 	}
+ 
++	/**
++	 * 响应指针按下：若命中了拖拽动作触发区，则进入待触发（`armed`）态等待移动超过阈值。
++	 *
++	 * @param {Object} hit - 指针命中信息。
++	 * @param {{ x: number, y: number }} point - 视口指针坐标。
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @returns {boolean} 命中拖拽动作并进入待触发态返回 `true`。
++	 */
+ 	pointerDown(hit, point, t) {
+ 		const found = this.resolveDragTarget(hit);
+ 		if (!found) return false;
+@@ -293,6 +512,14 @@ export class ActionEngine {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 响应指针移动：处于 `armed` 态时累计位移并在跨过 `startThresholdPx`（默认 6px）后正式开启拖拽；
++	 * 已处于拖拽态时持续更新归一化输入通道。
++	 *
++	 * @param {{ x: number, y: number }} point - 当前视口指针坐标。
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @returns {'started'|'armed'|'moving'|null} 本次移动后的交互状态。
++	 */
+ 	pointerMove(point, t) {
+ 		if (this.armed) {
+ 			const tr = this.armed.def.drag.trigger || {};
+@@ -315,18 +542,37 @@ export class ActionEngine {
+ 		return null;
+ 	}
+ 
++	/**
++	 * 响应指针抬起：若处于拖拽态则正常释放结束（返回 `'ended'`）；若仅处于未超阈值的 `armed` 态则判定为点击（返回 `'tap'`）。
++	 *
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @returns {'ended'|'tap'|null} 抬起结算结果。
++	 */
+ 	pointerUp(t) {
+ 		if (this.dragName) { this._endDrag(t, 'release'); return 'ended'; }
+ 		if (this.armed) { this.armed = null; return 'tap'; }
+ 		return null;
+ 	}
+ 
++	/**
++	 * 响应指针意外中断（`pointercancel`）：强制取消当前拖拽并要求恢复动作开始前表情。
++	 *
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @returns {'ended'|null} 取消前存在活跃拖拽返回 `'ended'`，否则返回 `null`。
++	 */
+ 	pointerCancel(t) {
+ 		if (this.dragName) { this._endDrag(t, 'cancel'); return 'ended'; }
+ 		this.armed = null;
+ 		return null;
+ 	}
+ 
++	/**
++	 * 正式启动拖拽交互动作：初始化共享 `input` 状态、为 `drag.animations` 中的每个片段创建 `input:` 实例并派发 `start` 事件。
++	 *
++	 * @param {string} name - 拖拽动作名称。
++	 * @param {Object} def - 动作定义对象。
++	 * @param {{ t: number, startX: number, startY: number, path: number }} meta - 起手坐标、累计路径与时间戳。
++	 */
+ 	_beginDrag(name, def, { t, startX, startY, path }) {
+ 		const input = { press: 0, dx: 0, dy: 0, travel: 0, wave: 0, t };
+ 		this.dragState = {
+@@ -344,10 +590,21 @@ export class ActionEngine {
+ 		this.emit('start', name, { targets: this._dragInsts().flatMap((i) => i.tracks.map((tr) => tr.target)) });
+ 	}
+ 
++	/**
++	 * 获取当前活跃拖拽动作名下的所有 `input` 类型动画实例。
++	 *
++	 * @returns {Array<Object>} 属于当前拖拽的动画实例列表。
++	 */
+ 	_dragInsts() {
+ 		return [...this.instances.values()].filter((i) => i.kind === 'input' && i.name === this.dragName);
+ 	}
+ 
++	/**
++	 * 根据最新指针坐标实时计算并更新拖拽共享输入通道（`press`、`dx`、`dy`、`travel`、`wave`、`t`）。
++	 *
++	 * @param {{ x: number, y: number }} point - 当前视口指针坐标。
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 */
+ 	_updateDragInput(point, t) {
+ 		const st = this.dragState;
+ 		if (!st) return;
+@@ -370,6 +627,13 @@ export class ActionEngine {
+ 		});
+ 	}
+ 
++	/**
++	 * 结束当前拖拽动作：依据 `holdOnRelease` 与 `releaseMs` 决定片段直接删除、冻结保持（`hold:`）还是平滑回弹归零（`release:`），
++	 * 随后派发 `end` 事件、清空拖拽态并拉起等待队列。
++	 *
++	 * @param {number} t - 当前时间戳（毫秒）。
++	 * @param {'release'|'cancel'} reason - 结束原因（`'cancel'` 时设置 `forceRestore = true` 强制恢复起始表情）。
++	 */
+ 	_endDrag(t, reason) {
+ 		const st = this.dragState;
+ 		if (!st) return;
+@@ -406,6 +670,9 @@ export class ActionEngine {
+ 		this._drainQueue(t);
+ 	}
+ 
++	/**
++	 * 立即中止除常驻循环动画（`kind === 'loop'`）外的全部动作实例、拖拽状态与待播队列。
++	 */
+ 	cancelAll() {
+ 		this.queue.length = 0;
+ 		this.introQueue.length = 0;
+@@ -419,10 +686,32 @@ export class ActionEngine {
+ 		this.dragState = null;
+ 	}
+ 
++	/**
++	 * 判断指定名称的动作是否正在播放（包括一次性动作与活跃拖拽动作）。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @returns {boolean} 正在运行返回 `true`。
++	 */
+ 	isPlaying(name) {
+ 		return this.instances.has(`action:${name}`) || this.dragName === name;
+ 	}
++	/**
++	 * `isPlaying(name)` 的别名。
++	 *
++	 * @param {string} name - 动作名称。
++	 * @returns {boolean} 正在运行返回 `true`。
++	 */
+ 	isActive(name) { return this.isPlaying(name); }
++	/**
++	 * 返回当前 `this.instances` 中全部活跃实例的键名列表（含前缀）。
++	 *
++	 * @returns {string[]} 实例键名数组。
++	 */
+ 	activeNames() { return [...this.instances.keys()]; }
++	/**
++	 * 返回当前互斥等待队列中的动作名称列表。
++	 *
++	 * @returns {string[]} 排队中的动作名数组。
++	 */
+ 	queuedNames() { return this.queue.map((q) => q.name); }
+ }
+\ No newline at end of file
+diff --git a/js/animation-engine.js b/js/animation-engine.js
+index 0b2976a..f567268 100644
+--- a/js/animation-engine.js
++++ b/js/animation-engine.js
+@@ -1,12 +1,84 @@
++/**
++ * @file js/animation-engine.js
++ *
++ * 【文件用途】
++ * 提供「纸偶 / SOPP」关键帧动画的纯函数求值内核。
++ * 负责将 `animations.json` 中 `clips.<id>` 定义的时间轴配置与关键帧数据，
++ * 依次解析、插值并编译为可直接应用于 SVG 元素的 `transform` 字符串。
++ *
++ * 【核心功能】
++ * 1. 关键帧预处理（`resolveFrames`）：过滤并按 `at` 排序关键帧，统一归一化位置（绝对 `location` / 相对基准 `relative_position` / 增量 `move`）、旋转、缩放与镜像翻转通道。
++ * 2. 轨道插值（`evaluateAxis`）：在任意进度点上执行线性插值或平滑三次 Hermite 缓动（`smooth`），边界外自动钳制到首尾帧。
++ * 3. 时间轴进度计算（`progressOf`、`clipDuration`）：支持循环波形（`cosine` / `triangle` / `saw` / `linear` + 相位）、一次性（`once`）、外部输入映射（`input`）与冻结态（`frozen`）。
++ * 4. 矩阵字符串拼装（`channelsToTransform`）：将插值后的通道值绕指定旋转/缩放中心转换为 SVG `transform` 字符串。
++ *
++ * 【运行方法】
++ * 本文件为无副作用的纯 ES Module，不依赖浏览器 DOM，可在浏览器与 Node.js 测试脚本中直接导入。
++ * 在运行时主要由 `js/action-engine.js` 导入调用：
++ * ```js
++ * import { resolveFrames, evaluateAxis, progressOf, channelsToTransform } from './animation-engine.js';
++ * const track = resolveFrames(clip.keyframes['hair-back'], baseX, baseY);
++ * const p = progressOf(clip.timing, { t: now });
++ * const channels = evaluateAxis(track, p, clip.timing?.easing);
++ * const transform = channelsToTransform(channels, pivot);
++ * ```
++ *
++ * 【注意事项】
++ * - `resolveFrames` 中同一关键帧若同时声明多种位移字段，优先级为 `location` > `relative_position` > `move`；
++ *   其中 `move` 会基于前一关键帧的累积坐标继续累加，其余帧未写位移字段时沿用上一帧累积位置。
++ * - 关键帧的 `scale` / `scaleX` / `scaleY` 使用 `Number(v) || 0`，可合法表示缩放至 `0`（例如转身动画中 `scaleX: 0`）。
++ * - `flipX` / `flipY` 作为数值通道参与插值，在 `channelsToTransform` 中以 `>= 0.5` 作为触发负缩放（乘以 `-1`）的阈值。
++ * - `axisEnd` 目前为对外暴露的辅助查询函数，主运行时未直接调用，可供外部编辑器或校验工具查询轨道最大进度值。
++ */
++
++/**
++ * 将输入安全转换为有限数值，无效时回退到默认值。
++ *
++ * @param {*} v - 待转换值。
++ * @param {number} [d=0] - 转换失败时的默认值。
++ * @returns {number} 有限数值。
++ */
+ const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
++/**
++ * 将数值格式化为保留 3 位小数的字符串，用于拼装紧凑稳定的 SVG transform。
++ *
++ * @param {number} v - 输入数值。
++ * @returns {string} 固定 3 位小数的字符串。
++ */
+ const f = (v) => Number(v || 0).toFixed(3);
++/**
++ * 将数值限制在闭区间 `[lo, hi]` 内。
++ *
++ * @param {number} v - 输入数值。
++ * @param {number} lo - 下界。
++ * @param {number} hi - 上界。
++ * @returns {number} 钳制后的数值。
++ */
+ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
++/**
++ * 三次 Hermite 平滑步进函数（smoothstep），在 `[0, 1]` 两端导数为 0。
++ *
++ * @param {number} p - 归一化区间进度 `[0, 1]`。
++ * @returns {number} 平滑缓动后的进度 `[0, 1]`。
++ */
+ const smooth = (p) => p * p * (3 - 2 * p);
+ 
++/**
++ * 判断给定值是否为合法的关键帧映射表（非空普通对象且非数组）。
++ *
++ * @param {*} v - 待检查的 `clip.keyframes` 值。
++ * @returns {boolean} 是非数组对象返回 `true`，否则返回 `false`。
++ */
+ export function isKeyframeMap(v) {
+ 	return !!v && typeof v === 'object' && !Array.isArray(v);
+ }
+ 
++/**
++ * 计算单条关键帧轨道中的最大进度点（`at` 的最大值）。
++ *
++ * @param {Array<{ at: number }>} frames - 关键帧定义数组。
++ * @returns {number} 最大 `at` 值；无有效关键帧时返回 `0`。
++ */
+ export function axisEnd(frames) {
+ 	if (!Array.isArray(frames)) return 0;
+ 	let last = 0;
+@@ -18,6 +90,18 @@ export function axisEnd(frames) {
+ 	return last;
+ }
+ 
++/**
++ * 将原始关键帧数组解析、按 `at` 升序排列并归一化为标准变换通道列表。
++ * 位移支持三种声明方式（互斥优先级由高到低）：
++ * - `location: [x, y]`：直接设定目标画布绝对坐标；
++ * - `relative_position: [dx, dy]`：相对 `(baseX, baseY)` 的偏移量；
++ * - `move: [dx, dy]`：相对上一帧累积坐标的增量位移。
++ *
++ * @param {Array<Object>} frames - 原始关键帧数组，每项需包含有限数值 `at`。
++ * @param {number} [baseX=0] - 目标元素的基准 X 坐标（图层一般取其包围盒中心，骨骼/整人取 `0`）。
++ * @param {number} [baseY=0] - 目标元素的基准 Y 坐标。
++ * @returns {Array<{ at: number, v: { translationX: number, translationY: number, rotation: number, scaleX: number, scaleY: number, flipX: number, flipY: number } }>} 排序且归一化后的轨道帧列表。
++ */
+ export function resolveFrames(frames, baseX = 0, baseY = 0) {
+ 	if (!Array.isArray(frames) || !frames.length) return [];
+ 	const list = frames
+@@ -51,6 +135,7 @@ export function resolveFrames(frames, baseX = 0, baseY = 0) {
+ 		else if (Array.isArray(flip) && flip.length >= 2) { fx = Number(flip[0]) || 0; fy = Number(flip[1]) || 0; }
+ 		if (fr.flipX !== undefined) fx = Number(fr.flipX) || 0;
+ 		if (fr.flipY !== undefined) fy = Number(fr.flipY) || 0;
++		// 归算为相对初始基准点的平移量，避免重复叠加基础定位
+ 		return { at, v: {
+ 			translationX: ax - baseX, translationY: ay - baseY,
+ 			rotation: Number(fr.rotation) || 0,
+@@ -59,6 +144,15 @@ export function resolveFrames(frames, baseX = 0, baseY = 0) {
+ 	});
+ }
+ 
++/**
++ * 在已解析的关键帧轨道上按指定进度求值，返回插值后的变换通道对象。
++ * 进度小于等于首帧或大于等于末帧时直接返回边界帧拷贝。
++ *
++ * @param {Array<{ at: number, v: Object }>} list - `resolveFrames` 生成的有序轨道列表。
++ * @param {number} progress - 当前轨道进度值（常见为 `[0, 1]` 或 input 模式下的 `[-1, 1]`）。
++ * @param {string} [easing] - 缓动方式，设为 `'smooth'` 时启用三次 Hermite 平滑，其余情况为线性插值。
++ * @returns {{ translationX: number, translationY: number, rotation: number, scaleX: number, scaleY: number, flipX: number, flipY: number } | null} 插值后的通道快照；轨道为空时返回 `null`。
++ */
+ export function evaluateAxis(list, progress, easing) {
+ 	if (!Array.isArray(list) || !list.length) return null;
+ 	const first = list[0], last = list[list.length - 1];
+@@ -77,6 +171,25 @@ export function evaluateAxis(list, progress, easing) {
+ 	return { ...last.v };
+ }
+ 
++/**
++ * 根据时间轴配置（`clip.timing`）与运行时输入快照计算当前动画进度。
++ *
++ * @param {Object} [timing={}] - 动画时间轴配置。
++ * @param {'loop'|'once'|'input'|'frozen'} [timing.mode='loop'] - 时间轴运行模式。
++ * @param {number} [timing.periodMs=1000] - `loop` 模式单周期毫秒数。
++ * @param {number} [timing.phase=0] - `loop` 模式初始相位偏移（单位：周期比例，如 `0.5` 表示半周期）。
++ * @param {'cosine'|'triangle'|'saw'|'linear'} [timing.wave='cosine'] - `loop` 模式波形函数。
++ * @param {number} [timing.durationMs=1000] - `once` 模式总时长（毫秒）。
++ * @param {string} [timing.from='dx'] - `input` 模式读取的输入字段名（如 `'dx'`、`'dy'`、`'travel'`、`'press'`、`'wave'`）。
++ * @param {number} [timing.scale=1] - `input` 模式输入值倍率。
++ * @param {[number, number]} [timing.clamp] - `input` 模式可选输出范围钳制 `[min, max]`。
++ * @param {Object} [src={}] - 运行时采样来源。
++ * @param {number} [src.t=0] - 当前时间轴时间戳（毫秒）。
++ * @param {number} [src.startAt=0] - `once` 模式动画启动时间戳（毫秒）。
++ * @param {Object} [src.input] - `input` 模式的实时输入状态对象。
++ * @param {number} [src.frozen=0] - `frozen` 模式锁定的静态进度值。
++ * @returns {number} 计算得到的当前进度值。
++ */
+ export function progressOf(timing = {}, src = {}) {
+ 	const t = num(src.t);
+ 	const mode = timing.mode || 'loop';
+@@ -105,12 +218,29 @@ export function progressOf(timing = {}, src = {}) {
+ 	}
+ }
+ 
++/**
++ * 读取动画片段的标称持续时长（毫秒）。
++ * `once` 模式取 `timing.durationMs`，其余模式取 `timing.periodMs`，非法或为 0 时回退 1000ms。
++ *
++ * @param {{ timing?: { mode?: string, durationMs?: number, periodMs?: number } }} clip - 动画片段定义对象。
++ * @returns {number} 动画持续时长（毫秒）。
++ */
+ export function clipDuration(clip) {
+ 	const tm = clip?.timing || {};
+ 	if (tm.mode === 'once') return num(tm.durationMs, 1000) || 1000;
+ 	return num(tm.periodMs, 1000) || 1000;
+ }
+ 
++/**
++ * 将单个时刻的变换通道值编译为 SVG `transform` 属性字符串。
++ * 变换顺序为：先执行平移 `translate(tx, ty)`，再以 `center = [px, py]` 为原点执行
++ * `translate(px, py) rotate(rot) scale(sx, sy) translate(-px, -py)`。
++ * 当通道均为中性值时返回空字符串，减少无效属性写入。
++ *
++ * @param {{ translationX?: number, translationY?: number, rotation?: number, scaleX?: number, scaleY?: number, flipX?: number, flipY?: number } | null} v - 变换通道对象。
++ * @param {[number, number]} [center=[0, 0]] - 旋转与缩放的枢轴坐标 `[px, py]`。
++ * @returns {string} 可直接写入 SVG `transform` 属性的字符串。
++ */
+ export function channelsToTransform(v, center = [0, 0]) {
+ 	if (!v) return '';
+ 	const tx = num(v.translationX), ty = num(v.translationY);
+diff --git a/js/app.js b/js/app.js
+index 39c1bb2..39c9334 100755
+--- a/js/app.js
++++ b/js/app.js
+@@ -1,8 +1,49 @@
++/**
++ * @file js/app.js
++ *
++ * 【文件用途】
++ * 「纸偶 / SOPP」浏览器端主入口与总装配控制器。
++ * 负责读取全局与页面配置、解析角色清单 `characters/manifest.json`、并发拉取角色全部资源文件，
++ * 将 `CharacterModel`、`Dialogue`、`Schedule`、`ScheduleOverlay` 四个子系统装配联动，
++ * 并向宿主页面 `window` 暴露完整的 `sopp_*` 与 `window.sopp` 外部交互接口。
++ *
++ * 【核心功能】
++ * 1. 多层配置加载与深度合并：依次合并内置 `DEFAULT_CONFIG` ← 根目录 `config.json` ← 宿主页面声明的 `sopp_config`。
++ * 2. 角色清单寻址与资源加载：按目标模型 ID（或 `manifest.default` / 首条可用项）加载 `layout`、`image`、`animations`、
++ *    `persona`、以及可选的 SVG 源码、`gaze`、`actions`、`skeleton`、`schedule`。
++ * 3. 子系统事件编排：
++ *    - 角色点击（`tap`）→ 对话检索与逐段表情同步（`applyDecision`），支持长交互锁 `interactionLock`；
++ *    - 动作触发台词（`say`）→ `applyContent()`；
++ *    - 动作面板按钮自动生成（挂入 `#sopp_action_buttons`）；
++ *    - 开场动画 `persona.introAnimation` 与开场台词 `intro` 触发；
++ *    - 日程系统（`Schedule`）驱动角色暂离停帧、禁用按钮、显示替身遮罩、点击召唤及注入时段/特殊日期台词包。
++ * 4. 生命周期与热更新：提供 `sopp_start` / `sopp_pause` / `sopp_quit` / `sopp_reload` / `sopp_switchToCharacter` / `sopp_applyConfig`
++ *    以及表情、对话、BBCode、骨骼、视线、虚拟调试时间全套 `window.sopp_*` 与 `window.sopp` API。
++ *
++ * 【运行方法】
++ * 在宿主 HTML 中通过 ES Module 引入，并需通过 HTTP 服务器访问（避免 `file://` 协议导致 `fetch` 跨域被拦截）：
++ * ```html
++ * <div id="sopp_app"><svg id="sopp_stage" xmlns="http://www.w3.org/2000/svg"></svg></div>
++ * <div id="sopp_schedule_overlay" hidden></div>
++ * <div id="sopp_action_buttons"></div>
++ * <script type="module" src="./js/app.js"></script>
++ * <script>const sopp_config = { model: 'demo' };</script>
++ * ```
++ * 模块加载完毕后文件末尾会自动执行 `boot()` 完成启动。
++ *
++ * 【注意事项】
++ * - 宿主页面可直接在同步 `<script>` 中用 `const sopp_config = {...}` 或 `window.sopp_config = {...}` 注入覆盖配置；
++ *   因 `<script type="module">` 默认延后执行，写在 module 标签之后的同步 `const sopp_config` 同样能被 `pageConfig()` 读到。
++ * - `applyConfig()` 修改 `model`、`render`、`skeleton`、`actions` 等结构性配置时不会自动重启，返回的对象会携带 `needsReload: true`，需由调用方进一步触发 `sopp_reload()`。
++ * - 配置合并链为 `DEFAULT_CONFIG` ← `config.json` ← `sopp_config` ← `boot()`/`reload()` 传入的 `configPatch`；`SOPP_GLOBALS` 必须与实际注册的全部 `window.sopp_*` 接口保持一致，否则 `sopp_quit()` 会残留全局属性。
++ */
++
+ import { CharacterModel, SOPP_DOM } from './character-model.js';
+ import { Dialogue } from './dialogue.js';
+ import { sopp_bbcode2html, validateContainerId, SOPP_CONTAINER_PREFIX } from './sopp_bbcode.js';
+ import { Schedule, ScheduleOverlay, forcedPartsFromQuery, matchesWhen, nowParts } from './schedule.js';
+ 
++/** 相对项目根目录的默认资源路径与文件名约定常量表。 */
+ const PATHS = Object.freeze({
+ 	root: new URL('../', import.meta.url),
+ 	config: 'config.json',
+@@ -25,12 +66,14 @@ const PATHS = Object.freeze({
+ 	})
+ });
+ 
++/** 三种渲染模式（`defs` / `flat` / `png`）各自对应的默认布局文件与美术素材文件名。 */
+ const SOURCE_FILES = Object.freeze({
+ 	defs: { layout: PATHS.files.layoutDefs, art: PATHS.files.artDefs },
+ 	flat: { layout: PATHS.files.layoutFlat, art: PATHS.files.artFlat },
+ 	png:  { layout: PATHS.files.layout,    art: PATHS.files.art }
+ });
+ 
++/** 缺省全局应用配置（当根目录 `config.json` 与页面 `sopp_config` 未覆写时生效）。 */
+ const DEFAULT_CONFIG = {
+ 	model: "demo",
+ 	size: [400, 600],
+@@ -58,6 +101,7 @@ const DOM = SOPP_DOM;
+ const ROOT = PATHS.root;
+ const STAGE_ID = DOM.stage;
+ 
++/** `quit()` 退出清理时要从 `window` 上移除的全局接口名称清单。 */
+ const SOPP_GLOBALS = Object.freeze([
+ 	'sopp_start', 'sopp_pause', 'sopp_quit', 'sopp_reload', 'sopp_switchToCharacter',
+ 	'sopp_applyConfig', 'sopp_getConfig',
+@@ -75,6 +119,13 @@ const SOPP_GLOBALS = Object.freeze([
+ 	'sopp_bbcode2html', 'sopp_getContainerId', 'sopp', '__sopp'
+ ]);
+ 
++/**
++ * 递归深度合并两份配置对象：普通对象递归合并，数组执行浅拷贝替换，原始值直接覆盖。
++ *
++ * @param {Object | Array} base - 基础配置对象。
++ * @param {Object | null | undefined} patch - 覆写补丁对象。
++ * @returns {Object | Array} 合并后的新对象（不原地修改 `base`）。
++ */
+ function mergeConfig(base, patch) {
+ 	const out = Array.isArray(base) ? [...base] : { ...base };
+ 	for (const [k, v] of Object.entries(patch || {})) {
+@@ -87,29 +138,62 @@ function mergeConfig(base, patch) {
+ 	return out;
+ }
+ 
++/**
++ * 结合应用配置 `config.size` 与角色 `image.canvas` 推导最终画布规格与 `viewBox`。
++ * `config.size` 优先级高于 `image.canvas`，均缺失时回退为 `400×600`。
++ *
++ * @param {Object} image - 角色 `image.json` 对象。
++ * @param {Object} config - 合并后的应用配置。
++ * @returns {{ width: number, height: number, viewBox: string }} 标准化画布对象。
++ */
+ function canvasOf(image, config) {
+ 	const w = Number(config.size?.[0]) || Number(image.canvas?.width) || 400;
+ 	const h = Number(config.size?.[1]) || Number(image.canvas?.height) || 600;
+ 	return { ...(image.canvas || {}), width: w, height: h, viewBox: `0 0 ${w} ${h}` };
+ }
+ 
++/**
++ * 从角色清单项的 `files` 配置解析骨骼文件名；显式置 `false` 或 `null` 时禁用骨骼加载。
++ *
++ * @param {Object | undefined} files - `manifest.available[i].files` 对象。
++ * @returns {string | null} 骨骼文件名，禁用时返回 `null`。
++ */
+ function skeletonFileOf(files) {
+ 	const s = files?.skeleton;
+ 	if (s === false || s === null) return null;
+ 	return typeof s === 'string' && s ? s : PATHS.files.skeleton;
+ }
+ 
++/**
++ * 相对项目根目录 `ROOT` 异步拉取文本文件（JSON / SVG）。
++ *
++ * @param {string} path - 相对项目根目录的文件路径。
++ * @returns {Promise<string>} 文件纯文本内容。
++ * @throws {Error} HTTP 响应状态非 2xx 时抛出异常。
++ */
+ async function fetchText(path) {
+ 	const res = await fetch(new URL(path, ROOT));
+ 	if (!res.ok) throw new Error(`加载 ${path} 失败：HTTP ${res.status}`);
+ 	return res.text();
+ }
+ 
++/**
++ * 读取可选 JSON 文件；若文件不存在或 JSON 解析失败，则静默返回 `fallback`。
++ *
++ * @param {string} path - 相对项目根目录的 JSON 文件路径。
++ * @param {*} fallback - 加载或解析失败时的兜底返回值。
++ * @returns {Promise<*>} 解析得到的 JSON 数据或兜底值。
++ */
+ async function readOptional(path, fallback) {
+ 	try { return JSON.parse(await fetchText(path)); }
+ 	catch { return fallback; }
+ }
+ 
++/**
++ * 统一错误上报函数（默认仅打印 `console.error`，可通过取消下方注释开启页面顶部浮层提示）。
++ *
++ * @param {string} message - 错误描述文本。
++ */
+ function showError(message) {
+ 	console.error(message);
+ 	//-- 取消注释以启用，让界面直接显示错误信息
+@@ -119,8 +203,15 @@ function showError(message) {
+ 	// document.body.appendChild(tip);
+ }
+ 
++/** 启动重入互斥锁，防止并发多次调用 `boot()` 或 `sopp_reload()` 导致重复挂载。 */
+ let sopp_booting = false;
+ 
++/**
++ * 带并发防重入保护的引导启动入口。
++ *
++ * @param {{ configPatch?: Object | null, forced?: Object | null, character?: string | null }} [options={}] - 启动参数（角色覆盖、虚拟时间等）。
++ * @returns {Promise<boolean | void>} 已处于启动流程中时直接返回 `false`。
++ */
+ async function boot(options = {}) {
+ 	if (sopp_booting) return false;
+ 	sopp_booting = true;
+@@ -132,6 +223,11 @@ async function boot(options = {}) {
+ }
+ 
+ 
++/**
++ * 读取宿主 HTML 注入的全局页面配置 `sopp_config`（同时兼容顶层 `const sopp_config` 词法绑定与 `globalThis.sopp_config`）。
++ *
++ * @returns {Object | null} 合法的非数组配置对象；未定义或类型无效时返回 `null`。
++ */
+ function pageConfig() {
+ 	let raw;
+ 	try {
+@@ -148,6 +244,14 @@ function pageConfig() {
+ 	return raw;
+ }
+ 
++/**
++ * 执行单次完整的 SOPP 应用启动流程：
++ * 加载配置与清单 → 拉取角色资源 → 实例化模型/对话/动作按钮/日程系统 → 启动主循环并注册全部 `window.sopp*` 全局 API。
++ *
++ * @param {{ configPatch?: Object | null, forced?: Object | null, character?: string | null }} [opts={}] - 单次启动覆盖参数。
++ * @returns {Promise<void>}
++ * @throws {Error} 当清单无可用角色、渲染模式非法或必需核心资源加载失败时抛出异常。
++ */
+ async function bootOnce({ configPatch = null, forced = null, character = null } = {}) {
+ 	const diskConfig = await readOptional(PATHS.config, {});
+ 	const config = mergeConfig(mergeConfig(mergeConfig(DEFAULT_CONFIG, diskConfig), pageConfig()), configPatch || {});
+@@ -249,6 +353,12 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		...extra
+ 	});
+ 
++	/**
++	 * 从 `persona.specialDays` 筛出匹配指定时间片段的特殊日期台词包并转换为 `Dialogue` 标准格式。
++	 *
++	 * @param {Object} parts - 当前时间片段对象。
++	 * @returns {Array<Object>} 命中的特殊日期台词包列表（`id` 带 `persona:` 前缀）。
++	 */
+ 	function personaDatePacks(parts) {
+ 		return (persona.specialDays || []).map((s, i) => ({ s, i }))
+ 			.filter(({ s }) => s.when && matchesWhen(s.when, parts))
+@@ -266,6 +376,12 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 			}));
+ 	}
+ 
++	/**
++	 * 合并日程台词包与角色特殊日期台词包，同步刷新到 `Dialogue` 引擎。
++	 *
++	 * @param {Array<Object>} [schedulePacks=[]] - 当前生效的日程台词包列表。
++	 * @param {Object} [parts] - 用于匹配 `persona.specialDays` 的时间片段。
++	 */
+ 	function applyLinePacks(schedulePacks = [], parts) {
+ 		dialogue.setLinePacks([
+ 			...schedulePacks,
+@@ -275,6 +391,16 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 
+ 	applyLinePacks([], forcedParts || nowParts());
+ 
++	/**
++	 * 将台词决策同步应用到角色模型与对话气泡：
++	 * 先应用首段/整句表情并刷新上下文中的 `{expression}`/`{expressionLabel}`，再在开启发言时播报台词；
++	 * 多段表情场景通过 `onSegment` 回调在每段切换前同步更新表情。
++	 *
++	 * @param {Object | null} decision - `dialogue.resolve()` 或 `resolveEntry()` 返回的决策对象。
++	 * @param {Object} ctx - 可变模板上下文对象。
++	 * @param {boolean} doSpeak - 是否向气泡输出台词文本（为 `false` 时仅切换表情）。
++	 * @returns {Object | null} 原样返回 `decision`。
++	 */
+ 	function applyDecision(decision, ctx, doSpeak) {
+ 		if (!decision) return null;
+ 
+@@ -310,12 +436,27 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		return decision;
+ 	}
+ 
++	/**
++	 * 响应触发事件键（如 `'intro'`、`'tap:head'`）：若处于长交互锁定则忽略，否则解析并执行台词与表情。
++	 *
++	 * @param {string} key - 触发键名。
++	 * @param {Object} [extra={}] - 附加上下文信息。
++	 * @returns {Object | null} 决策对象或 `null`。
++	 */
+ 	function dispatch(key, extra = {}) {
+ 		if (interactionLock) return null;
+ 		const ctx = context(extra);
+ 		return applyDecision(dialogue.resolve(key, ctx), ctx, speak);
+ 	}
+ 
++	/**
++	 * 外部主动发言入口（`window.sopp_applyContent` / `window.sopp_say` 及动作 `lines` 钩子的实际实现）。
++	 * 当 `entry.long_interaction === true` 时开启交互锁，防止点击事件打断当前长交互气泡，直至对话结束/关闭解锁。
++	 *
++	 * @param {string | Object} entry - 台词字符串或标准台词对象。
++	 * @param {{ context?: Object }} [opts={}] - 可选附加模板上下文。
++	 * @returns {Object | null} 解析并执行的决策对象；条目格式无效时返回 `null`。
++	 */
+ 	function applyContent(entry, opts = {}) {
+ 		interactionLock = entry?.long_interaction === true;
+ 		const ctx = context(opts.context || {});
+@@ -412,6 +553,11 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		}
+ 	}
+ 
++	/**
++	 * 彻底退出并卸载当前 SOPP 实例：停止日程与渲染循环、销毁全部子模块、清理动态 DOM 节点及全局挂载函数。
++	 *
++	 * @returns {boolean} 恒返回 `true`。
++	 */
+ 	function quit() {
+ 		scheduleRef?.stop();
+ 		overlayRef?.destroy();
+@@ -427,6 +573,12 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		return true;
+ 	}
+ 
++	/**
++	 * 热重启当前 SOPP 实例（可切换目标角色或保留当前虚拟调试时间）；若重启期间出错则回滚清理并保留 `window.sopp_reload` 供重试。
++	 *
++	 * @param {{ character?: string | null, keepConfig?: boolean, keepTime?: boolean }} [opts={}] - 重启选项。
++	 * @returns {Promise<boolean>} 启动成功返回 `true`，并发拦截或失败返回 `false`。
++	 */
+ 	async function reload(opts = {}) {
+ 		if (sopp_booting) return false;
+ 		const latest = window.sopp_reload;
+@@ -457,6 +609,13 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		return reload({ ...extra, character: id });
+ 	};
+ 
++	/**
++	 * 运行时动态合并配置补丁并实时同步至模型、对话与日程子系统。
++	 * 若补丁涉及 `model`/`render`/`skeleton`/`actions` 等需重构实例的字段，返回值将附带 `needsReload: true`。
++	 *
++	 * @param {Object} [patch={}] - 局部配置补丁对象。
++	 * @returns {Object} 更新后的完整配置浅拷贝（必要时附带 `needsReload: true`）。
++	 */
+ 	function applyConfig(patch = {}) {
+ 		const next = mergeConfig(config, patch || {});
+ 		for (const k of Object.keys(config)) delete config[k];
+@@ -485,6 +644,13 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 		return needsReload ? { ...config, needsReload: true } : { ...config };
+ 	}
+ 
++	// ===== 注册全局平铺 API（window.sopp_*）=====
++	/**
++	 * 设置虚拟调试时间/日期（如 `{ at: '23:30', date: '01-01' }`），立即重评日程与节日台词包。
++	 *
++	 * @param {{ at?: string, date?: string }} [v={}] - 虚拟时间参数。
++	 * @returns {Object | null} 生效的虚拟时间片段。
++	 */
+ 	window.sopp_nowis = (v = {}) => {
+ 		const parts = forcedPartsFromQuery(v && typeof v === 'object' ? v : {}) || null;
+ 		forcedParts = parts;
+@@ -556,6 +722,7 @@ async function bootOnce({ configPatch = null, forced = null, character = null }
+ 	window.sopp_setIgnoreMouse = (on) => model.setIgnoreMouse(on);
+ 	window.sopp_getIgnoreMouse = () => model.getIgnoreMouse();
+ 
++	// ===== 聚合命名空间对象（window.sopp / window.__sopp）=====
+ 	const api = {
+ 		model,
+ 		dialogue,
+diff --git a/js/asset-source.js b/js/asset-source.js
+index fd8fb52..b8058d9 100755
+--- a/js/asset-source.js
++++ b/js/asset-source.js
+@@ -1,24 +1,85 @@
++/**
++ * @file js/asset-source.js
++ *
++ * 【文件用途】
++ * 定义「纸偶 / SOPP」的角色素材源抽象层与工厂方法（`createAssetSource`），
++ * 屏蔽三种不同美术载体在 SVG 舞台中的节点创建与素材切换差异，向上层 `CharacterModel` 提供统一接口。
++ *
++ * 【核心功能】
++ * 1. `SvgDefsSource`（`svg-defs` 模式）：将外部 `character.svg` 的 `<defs>` 节点导入舞台，每个图层渲染为 `<use href="#id">`。
++ * 2. `SvgFlatSource`（`svg-flat` 模式）：从平铺 SVG 解析原始矢量内容，多变体层预先物化所有变体 `<g>` 并通过切换 `visibility` 实现换装/表情切换。
++ * 3. `PngAtlasSource`（`png-atlas` 模式）：以嵌套 `<svg viewBox>` + `<image>` 实现单张图集裁切（通过 `elements[href].box`），同时支持为单个元素配置独立图片路径（`elements[href].path`）或无 `box` 的整图模式。
++ * 4. `createAssetSource`：根据 `image.source.kind` 自动实例化对应的素材源适配器。
++ *
++ * 【运行方法】
++ * 本文件依赖浏览器 DOM（`document.createElementNS`、`DOMParser`、`document.importNode`）及 `./svg-convert.js`。
++ * 通常由 `js/character-model.js` 的 `CharacterModel.prototype.mount()` 调用：
++ * ```js
++ * import { createAssetSource } from './asset-source.js';
++ * const source = createAssetSource({ image, layout, svgText, flatText, assetBase, canvas });
++ * source.mount(stageEl);
++ * const node = source.createNode(layer, '#mouth-normal');
++ * source.apply(node, '#mouth-smile');
++ * ```
++ *
++ * 【注意事项】
++ * - 三种素材源统一约定素材引用 `href` 必须以 `#` 开头（如 `#head`、`#mouth-smile`），并在渲染节点上打上 `data-part-href` 标记以便后续查询与刷新。
++ * - 若图层声明了 `layer.hit`，`stamp()` 会自动设置 `pointer-events="all"` 以确保透明/矢量区域可接收指针事件。
++ * - `PngAtlasSource` 判定素材存在（`has(href)`）时，要求 `image.elements[href]` 与 `layout.parts[href].place`（四元组 `[x, y, w, h]`）必须同时存在。
++ * - 即使仅使用 `png-atlas` 模式，本文件顶层仍静态导入了 `./svg-convert.js`，因此不可移除 `js/svg-convert.js`。
++ */
++
+ import { parseLibParts, parseFlatParts } from './svg-convert.js';
+ 
+ const SVG_NS = 'http://www.w3.org/2000/svg';
+ const XLINK_NS = 'http://www.w3.org/1999/xlink';
+ 
++/**
++ * 创建指定标签名的 SVG 命名空间元素。
++ *
++ * @param {string} tag - SVG 元素标签名（如 `'use'`、`'g'`、`'svg'`、`'image'`）。
++ * @returns {SVGElement} 新建的 SVG DOM 节点。
++ */
+ function el(tag) {
+ 	return document.createElementNS(SVG_NS, tag);
+ }
+ 
++/**
++ * 同时设置 SVG2 `href` 与旧版兼容 `xlink:href` 属性。
++ *
++ * @param {SVGElement} node - 目标 SVG 元素（`<use>` 或 `<image>`）。
++ * @param {string} href - 目标引用（内部 `#id` 或图片 URL）。
++ */
+ function setHref(node, href) {
+ 	node.setAttribute('href', href);
+ 	node.setAttributeNS(XLINK_NS, 'xlink:href', href);
+ }
+ 
++/**
++ * 为素材节点打上当前素材引用标记，并在命中层上启用指针响应。
++ *
++ * @param {SVGElement} node - 已创建的素材内容节点。
++ * @param {string} href - 当前绑定的素材引用（如 `'#head'`）。
++ * @param {{ hit?: string }} [layer] - 所属图层定义对象。
++ * @returns {SVGElement} 处理后的节点本身。
++ */
+ function stamp(node, href, layer) {
+ 	node.setAttribute('data-part-href', href);
+ 	if (layer?.hit) node.setAttribute('pointer-events', 'all');
+ 	return node;
+ }
+ 
++/**
++ * 素材源基类，保存公共的 `layout` / `image` / `canvas` 元数据并提供默认查询接口。
++ */
+ class BaseSource {
++	/**
++	 * 初始化素材源基础元数据。
++	 *
++	 * @param {Object} [layout] - 角色 `layout.json` 数据。
++	 * @param {{ width?: number, height?: number }} [canvas] - 角色画布尺寸。
++	 * @param {Object} [image] - 角色 `image.json` 数据。
++	 */
+ 	constructor(layout, canvas, image) {
+ 		this.layout = layout || {};
+ 		this.image = image || {};
+@@ -29,26 +90,62 @@ class BaseSource {
+ 		this.kind = this.image.source?.kind || 'svg-defs';
+ 	}
+ 
++	/**
++	 * 检查指定素材引用是否存在于当前素材源中。
++	 *
++	 * @param {string} href - 形如 `'#id'` 的素材引用。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	has(href) {
+ 		return typeof href === 'string' && href.startsWith('#')
+ 			&& Object.prototype.hasOwnProperty.call(this.elements, href);
+ 	}
+ 
++	/**
++	 * 获取指定素材的包围盒四元组 `[x, y, w, h]`。
++	 * 优先返回 `image.elements[href].box`，缺省回退到 `layout.parts[href].place`。
++	 *
++	 * @param {string} href - 素材引用。
++	 * @returns {[number, number, number, number]} 边界框 `[x, y, w, h]`。
++	 */
+ 	boxOf(href) {
+ 		const e = this.elements[href];
+ 		if (!e) return [0, 0, 0, 0];
+ 		return e.box || this.parts[href]?.place || [0, 0, 0, 0];
+ 	}
+ 
++	/**
++	 * 获取指定图层在 `layout.bindings` 中的绑定配置。
++	 *
++	 * @param {string} layerId - 图层 ID。
++	 * @returns {Object | null} 绑定配置对象，不存在时返回 `null`。
++	 */
+ 	bindingOf(layerId) {
+ 		return this.bindings[layerId] || null;
+ 	}
+ 
++	/**
++	 * 挂载阶段钩子（子类按需覆写，如将 `<defs>` 注入舞台 SVG）。
++	 *
++	 * @param {SVGSVGElement} _stage - 角色舞台 `<svg>` 根节点。
++	 */
+ 	mount() {}
+ }
+ 
++/**
++ * SVG `<defs>` 素材库适配器（`source.kind === 'svg-defs'`）。
++ * 挂载时将外部 SVG 的 `<defs>` 整块导入舞台，图层节点通过 `<use>` 按 ID 引用并动态换肤。
++ */
+ //-- SVG defs 形态
+ export class SvgDefsSource extends BaseSource {
++	/**
++	 * 构造 SVG defs 素材源并预解析全部可用素材 ID。
++	 *
++	 * @param {string} svgText - `character.svg` 源码文本。
++	 * @param {Object} layout - `layout.json` 对象。
++	 * @param {string} [selector] - 用于定位 `<defs>` 的 CSS 选择器，默认读取 `image.defsSelector || 'defs'`。
++	 * @param {Object} image - `image.json` 对象。
++	 */
+ 	constructor(svgText, layout, selector, image) {
+ 		super(layout, undefined, image);
+ 		this.svgText = svgText;
+@@ -56,10 +153,22 @@ export class SvgDefsSource extends BaseSource {
+ 		this.ids = new Set(Object.keys(parseLibParts(svgText)));
+ 	}
+ 
++	/**
++	 * 判断 `<defs>` 中是否定义了指定素材。
++	 *
++	 * @param {string} href - 形如 `'#id'` 的素材引用。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	has(href) {
+ 		return typeof href === 'string' && href.startsWith('#') && this.ids.has(href.slice(1));
+ 	}
+ 
++	/**
++	 * 解析 SVG 文本并将目标 `<defs>` 子树克隆导入舞台 `<svg>` 中。
++	 *
++	 * @param {SVGSVGElement} stage - 舞台根 `<svg>` 元素。
++	 * @throws {Error} 当 SVG XML 解析失败或找不到 `<defs>` 节点时抛出异常。
++	 */
+ 	mount(stage) {
+ 		const doc = new DOMParser().parseFromString(this.svgText, 'image/svg+xml');
+ 		if (doc.querySelector('parsererror')) throw new Error('character.svg 解析失败');
+@@ -68,30 +177,67 @@ export class SvgDefsSource extends BaseSource {
+ 		stage.appendChild(document.importNode(srcDefs, true));
+ 	}
+ 
++	/**
++	 * 为图层创建 `<use>` 渲染节点。
++	 *
++	 * @param {Object} layer - 图层定义对象。
++	 * @param {string} href - 初始引用的素材 ID（含 `#`）。
++	 * @returns {SVGUseElement} 带 `data-part-href` 的 `<use>` 节点。
++	 */
+ 	createNode(layer, href) {
+ 		const use = el('use');
+ 		setHref(use, href);
+ 		return stamp(use, href, layer);
+ 	}
+ 
++	/**
++	 * 切换 `<use>` 节点所引用的素材 ID。
++	 *
++	 * @param {SVGUseElement} node - `createNode` 生成的节点。
++	 * @param {string} href - 新的素材引用（含 `#`）。
++	 */
+ 	apply(node, href) {
+ 		setHref(node, href);
+ 		node.setAttribute('data-part-href', href);
+ 	}
+ }
+ 
++/**
++ * 平铺 SVG 素材适配器（`source.kind === 'svg-flat'`）。
++ * 不使用 `<defs>`/`<use>`，直接把各素材内联为 `<g>`；多变体图层会一次性构建全部变体子组，切换时仅改 `visibility`。
++ */
+ //-- 平铺 SVG 形态
+ export class SvgFlatSource extends BaseSource {
++	/**
++	 * 构造平铺 SVG 素材源并提取所有 `data-part` 素材片段。
++	 *
++	 * @param {string} flatText - 平铺形态 SVG 源码文本。
++	 * @param {Object} layout - `layout.json` 对象。
++	 * @param {Object} image - `image.json` 对象。
++	 */
+ 	constructor(flatText, layout, image) {
+ 		super(layout, undefined, image);
+ 		this.flatText = flatText;
+ 		this.raw = parseFlatParts(flatText);
+ 	}
+ 
++	/**
++	 * 判断平铺 SVG 中是否存在指定素材块。
++	 *
++	 * @param {string} href - 形如 `'#id'` 的素材引用。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	has(href) {
+ 		return typeof href === 'string' && href.startsWith('#') && Object.prototype.hasOwnProperty.call(this.raw, href.slice(1));
+ 	}
+ 
++	/**
++	 * 将单个平铺素材的内部 SVG 源码物化为 `<g>` 元素。
++	 *
++	 * @param {string} href - 素材引用（含 `#`）。
++	 * @param {boolean} visible - 初始是否可见。
++	 * @returns {SVGGElement} 物化后的素材 `<g>` 节点。
++	 */
+ 	_materialize(href, visible) {
+ 		const g = el('g');
+ 		g.setAttribute('data-part', href);
+@@ -100,6 +246,14 @@ export class SvgFlatSource extends BaseSource {
+ 		return g;
+ 	}
+ 
++	/**
++	 * 为图层创建渲染节点：若存在 `layer.variants`，将所有合法变体预建在一个包装 `<g data-flat-group="1">` 内；
++	 * 否则直接物化单一素材 `<g>`。
++	 *
++	 * @param {Object} layer - 图层定义对象。
++	 * @param {string} href - 当前激活的素材引用（含 `#`）。
++	 * @returns {SVGGElement} 渲染节点。
++	 */
+ 	createNode(layer, href) {
+ 		if (layer.variants) {
+ 			const wrap = el('g');
+@@ -117,6 +271,12 @@ export class SvgFlatSource extends BaseSource {
+ 		return stamp(this._materialize(href, true), href, layer);
+ 	}
+ 
++	/**
++	 * 在平铺变体组中切换可见子组，仅令匹配 `href` 的变体显示。
++	 *
++	 * @param {SVGGElement} node - `createNode` 生成的节点。
++	 * @param {string} href - 目标激活的素材引用（含 `#`）。
++	 */
+ 	apply(node, href) {
+ 		if (node.getAttribute('data-flat-group')) {
+ 			for (const [key, child] of node._variants || []) {
+@@ -127,8 +287,21 @@ export class SvgFlatSource extends BaseSource {
+ 	}
+ }
+ 
++/**
++ * PNG 图集与位图素材适配器（`source.kind === 'png-atlas'`）。
++ * 通过嵌套 `<svg x y width height viewBox>` 包裹 `<image>` 实现从单张图集无损裁切单个部件；
++ * 亦兼容单个元素配置独立图片 `path`（有无 `box` 裁切均可）。
++ */
+ //-- PNG 图集形态
+ export class PngAtlasSource extends BaseSource {
++	/**
++	 * 构造 PNG 图集素材源。
++	 *
++	 * @param {string | URL} assetBase - 角色目录基准 URL，用于解析相对图片路径。
++	 * @param {Object} layout - `layout.json` 对象。
++	 * @param {{ width?: number, height?: number }} canvas - 角色逻辑画布尺寸。
++	 * @param {Object} image - `image.json` 对象。
++	 */
+ 	constructor(assetBase, layout, canvas, image) {
+ 		super(layout, canvas, image);
+ 		const src = this.image.source || {};
+@@ -138,11 +311,24 @@ export class PngAtlasSource extends BaseSource {
+ 		this.urls = new Map();
+ 	}
+ 
++	/**
++	 * 解析并缓存素材图片文件的绝对 URL。
++	 *
++	 * @param {string} file - 相对角色目录的文件名或路径。
++	 * @returns {string} 解析后的完整 URL 字符串。
++	 */
+ 	_urlOf(file) {
+ 		if (!this.urls.has(file)) this.urls.set(file, new URL(file, this.assetBase).href);
+ 		return this.urls.get(file);
+ 	}
+ 
++	/**
++	 * 解析指定元素所使用的图片源、图集尺寸以及是否启用 `box` 裁切框。
++	 *
++	 * @param {SVGElement} node - 目标节点（预留参数）。
++	 * @param {string} href - 元素键名（含 `#`）。
++	 * @returns {{ file: string, url: string, width: number, height: number, hasBox: boolean }} 材质解析结果。
++	 */
+ 	_materialOf(node, href) {
+ 		const e = this.elements[href] || {};
+ 		const file = e.path || this.defaultFile;
+@@ -158,17 +344,36 @@ export class PngAtlasSource extends BaseSource {
+ 		};
+ 	}
+ 
++	/**
++	 * 校验元素是否具备有效的渲染定义：需同时在 `image.elements` 中登记，且在 `layout.parts` 中存在四元组 `place`。
++	 *
++	 * @param {string} href - 元素引用（含 `#`）。
++	 * @returns {boolean} 校验通过返回 `true`。
++	 */
+ 	has(href) {
+ 		const e = this.elements[href];
+ 		const place = this.parts[href]?.place;
+ 		return !!e && Array.isArray(place) && place.length === 4;
+ 	}
+ 
++	/**
++	 * 读取素材在角色画布中的摆放矩形 `[x, y, w, h]`，缺失时回退为整块画布。
++	 *
++	 * @param {string} href - 素材引用（含 `#`）。
++	 * @returns {[number, number, number, number]} 摆放矩形 `[x, y, w, h]`。
++	 */
+ 	_placeOf(href) {
+ 		return this.parts[href]?.place
+ 			|| [0, 0, this.canvas.width || 400, this.canvas.height || 600];
+ 	}
+ 
++	/**
++	 * 为图层创建用于裁切显示的嵌套 `<svg>` + `<image>` 节点并立即应用初始素材。
++	 *
++	 * @param {Object} layer - 图层定义对象。
++	 * @param {string} href - 初始素材引用（含 `#`）。
++	 * @returns {SVGSVGElement} 嵌套 `<svg>` 容器节点（通过 `_soppImage` 缓存内部 `<image>` 引用）。
++	 */
+ 	createNode(layer, href) {
+ 		const svg = el('svg');
+ 		svg.setAttribute('preserveAspectRatio', 'none');
+@@ -184,6 +389,13 @@ export class PngAtlasSource extends BaseSource {
+ 		return svg;
+ 	}
+ 
++	/**
++	 * 根据目标 `href` 刷新嵌套 `<svg>` 的画布定位（`place`）、图集裁切视口（`viewBox = box`）及 `<image>` 源 URL。
++	 * 若元素未配置 `box`，则移除 `viewBox` 并直接将整张图片拉伸填充至 `place` 区域。
++	 *
++	 * @param {SVGSVGElement} node - `createNode` 生成的嵌套 `<svg>` 节点。
++	 * @param {string} href - 目标素材引用（含 `#`）。
++	 */
+ 	apply(node, href) {
+ 		const e = this.elements[href] || {};
+ 		const [x, y, w, h] = this._placeOf(href);
+@@ -212,6 +424,19 @@ export class PngAtlasSource extends BaseSource {
+ 	}
+ }
+ 
++/**
++ * 素材源工厂函数：根据 `image.source.kind` 创建对应的素材源实例。
++ *
++ * @param {Object} [opts={}] - 初始化参数集合。
++ * @param {Object} [opts.image] - `image.json` 数据（读取 `image.source.kind`，缺省为 `'svg-defs'`）。
++ * @param {Object} [opts.layout] - `layout.json` 数据。
++ * @param {string | null} [opts.svgText] - `svg-defs` 模式所需的 `character.svg` 源码。
++ * @param {string | null} [opts.flatText] - `svg-flat` 模式所需的平铺 SVG 源码。
++ * @param {string | URL} [opts.assetBase] - `png-atlas` 模式所需的角色资源基准 URL。
++ * @param {{ width?: number, height?: number }} [opts.canvas] - 角色画布尺寸。
++ * @returns {SvgDefsSource | SvgFlatSource | PngAtlasSource} 对应的素材源适配器实例。
++ * @throws {Error} 当缺少必需的 SVG 文本或遇到未知的 `source.kind` 时抛出异常。
++ */
+ export function createAssetSource({ image, layout, svgText, flatText, assetBase, canvas } = {}) {
+ 	const kind = image?.source?.kind || 'svg-defs';
+ 	if (kind === 'svg-defs') {
+diff --git a/js/character-model.js b/js/character-model.js
+index e0100ba..82103db 100755
+--- a/js/character-model.js
++++ b/js/character-model.js
+@@ -1,3 +1,47 @@
++/**
++ * @file js/character-model.js
++ *
++ * 【文件用途】
++ * 「纸偶 / SOPP」的核心角色渲染与交互引擎（`CharacterModel`）。
++ * 负责将角色素材源（`asset-source.js`）、树状骨骼（`skeleton.js`）、动作调度（`action-engine.js`）、
++ * 变换片段表（`segment-store.js`）、多眼眨眼状态机、多组视线追踪系统、表情/部件覆写系统以及指针命中交互
++ * 整合在统一的 SVG 舞台 `<svg id="sopp_stage">` 中运行。
++ * 同时导出 DOM 约定表 `SOPP_DOM` 与三组数据预标准化函数（`normalizeExpressionSpecs`、`normalizeHitRegions`、`normalizeBlinkSpec`）。
++ *
++ * 【核心功能】
++ * 1. SVG 舞台挂载与渲染管线（`mount` / `_renderLayer`）：
++ *    按 `layout.order` 顺序在 `paperEl`（带画布裁剪 `clipPath`）→ `figureEl` 下建立各图层 `<g>`，
++ *    每层实时合成四级变换：`${bone} ${base} ${gaze} ${parts}`（骨骼世界矩阵 → 图层静态变换 → 视线偏移 → 动画片段）。
++ * 2. 表情预设与细粒度部件覆写（`setExpression` / `setEmotion` / `applyEmotion` / `clearEmotion`）：
++ *    支持命名表情、多变体切换、素材直换（`#id`）、图层显隐切换（支持布尔及多种字符串别名）、`keep`/`release` 锁定保护，
++ *    以及 `visible: false` 隐藏层的按需惰性物化（`_materializeLayer`）与 `png-atlas` 透明盒隐身技巧。
++ * 3. 多眼自动眨眼系统（`normalizeBlinkSpec` / `_blinkTick` / `_applyBlinkVisibility`）：
++ *    支持按眼别（如双眼/左眼/右眼）独立定时眨眼（含相位与随机双眨眼概率）或循环编排 `pattern`，且自动避让用户手动锁定（`keep` 或非预设覆盖）的眼部图层。
++ * 4. 多组视线追踪系统（`_gazeTick` / `_applyStaticGaze`）：
++ *    支持 `off`、`mouse`（平滑追随指针）、`click`（点击锁定注视点）与 `user`（静态直视或 `lookAt` 定点注视），
++ *    每组图层支持独立边界框（`rect` / `ellipse` / 贴合 `framePart`）、死区、缓动与倍率参数。
++ * 5. 指针命中与交互分发（`_onPointerDown` / `_hitInfo`）：
++ *    支持虚拟透明命中区（`layout.hitRegions`）与底层多元素穿透采样（`elementsFromPoint`），统一协调拖拽动作、一次性动作、点击事件（`tap`）与回退点击表情（`tapExpression`）。
++ * 6. 骨骼、动作与渲染循环封装：代理暴露全套骨骼/动作控制 API，由 `start()` / `pause()` / `stop()` / `destroy()` 管理 `requestAnimationFrame` 主循环与资源回收。
++ *
++ * 【运行方法】
++ * 本文件依赖浏览器 SVG DOM 环境及 `./asset-source.js`、`./action-engine.js`、`./skeleton.js`、`./segment-store.js`。
++ * 通常由 `js/app.js` 在加载完角色全部 JSON 后实例化并按 `mount()` → `start()` 顺序启动：
++ * ```js
++ * import { CharacterModel } from './character-model.js';
++ * const model = new CharacterModel({ stage, layout, assetBase, image, animations, gazeSpec, gazeConfig, actionsSpec, skeletonSpec, appConfig });
++ * model.mount().start();
++ * ```
++ *
++ * 【注意事项】
++ * - 构造阶段会浅拷贝 `image` 并将 `layout.hitRegions` 规范化后作为虚拟图层追加到 `this.image.layers` 末尾，
++ *   且把 `layout.bindings` 中的 `variants`/`default` 合并回各图层对象（`_mergeLayoutVariants`）。
++ * - `png-atlas` 模式下隐藏独占素材的图层时，`_setLayerShown` 会将 `image.elements[href].box` 临时替换为透明区域 `#blank`（或 `[0,0,1,1]`）；
++ *   若该素材被多个图层共享，则改用 SVG `visibility="hidden"` 避免误伤其他图层。
++ * - `SOPP_DOM` 同时包含 DOM ID（`stage`/`app`/`actionButtons`/`scheduleOverlay`/`stylesheet`/`clipPath`）与 CSS 类名（`layer`/`figure`/`actionButton`/`tooltipError`）；其中 `stylesheet` 为预留键。
++ * - `setIgnoreMouse()` 与 `_emitTap()` 通过 `this.actions.dragName` 判断是否处于活跃拖拽：前者会先正常结束拖拽，后者在拖拽期间跳过兜底点击切表情。
++ */
++
+ import { createAssetSource } from './asset-source.js';
+ import { ActionEngine } from './action-engine.js';
+ import { Skeleton } from './skeleton.js';
+@@ -5,6 +49,7 @@ import { SegmentStore } from './segment-store.js';
+ 
+ const SVG_NS = 'http://www.w3.org/2000/svg';
+ 
++/** SOPP 约定的 DOM 元素 ID 与 CSS 类名常量表（避免与宿主页面选择器冲突）。 */
+ //-- “sopp_”前缀用于避免 DOM 撞车
+ export const SOPP_DOM = Object.freeze({
+ 	stage: 'sopp_stage',
+@@ -19,6 +64,12 @@ export const SOPP_DOM = Object.freeze({
+ 	tooltipError: 'sopp_tooltip_error'
+ });
+ 
++/**
++ * 从配置对象中筛选出合法的数值型视线追踪参数子集。
++ *
++ * @param {Object | null | undefined} cfg - 原始视线配置（如 `config.gaze`）。
++ * @returns {Partial<{ maxX: number, maxY: number, ease: number, deadzonePx: number, eyeCenterY: number }>} 过滤后的数值参数表。
++ */
+ function pickGazeNumbers(cfg) {
+ 	const out = {};
+ 	for (const k of ['maxX', 'maxY', 'ease', 'deadzonePx', 'eyeCenterY']) {
+@@ -27,8 +78,15 @@ function pickGazeNumbers(cfg) {
+ 	return out;
+ }
+ 
++/** 表情预设定义中用于元信息描述而非图层映射的保留键集合。 */
+ const EXPRESSION_META_KEYS = new Set(['$label', '$comment']);
+ 
++/**
++ * 将表情配置中的显隐值规范化为布尔值（`true`/`false`、`null`→`false`，及大小写不敏感字符串 `'show'/'on'/'visible'/'true'/'1'` 与 `'hide'/'off'/'hidden'/'false'/'0'`；其余输入返回 `undefined`）。
++ *
++ * @param {*} v - 待解析的显隐值。
++ * @returns {boolean | undefined} 识别成功返回布尔值，否则返回 `undefined`。
++ */
+ //-- 请留下，用于接招（非 boolean 输入转换）
+ function expressionBool(v) {
+ 	if (v === true || v === false) return v;
+@@ -41,6 +99,13 @@ function expressionBool(v) {
+ 	return undefined;
+ }
+ 
++/**
++ * 结合 `image.layers` 与 `layout.bindings` 构建轻量图层索引，供表情预设预校验时快速查找图层与合法变体名。
++ *
++ * @param {Object} image - `image.json` 对象。
++ * @param {Object} layout - `layout.json` 对象。
++ * @returns {{ list: Array<{ id: string, label: string, part: string | null, variants: string[], visible: boolean }> }} 图层索引对象。
++ */
+ function expressionLayerIndex(image, layout) {
+ 	const bindings = layout?.bindings || {};
+ 	const list = (image?.layers || []).map((l) => {
+@@ -58,6 +123,13 @@ function expressionLayerIndex(image, layout) {
+ 	return { list };
+ }
+ 
++/**
++ * 按优先级 `layer.id` → `#part` → `layer.label` 将表情表中的部件键名解析为索引中的图层项。
++ *
++ * @param {{ list: Array<Object> }} idx - `expressionLayerIndex` 生成的索引。
++ * @param {string} key - 表情预设中的键名。
++ * @returns {Object | null} 命中的图层索引项；未找到返回 `null`。
++ */
+ function expressionResolveKey(idx, key) {
+ 	const byId = idx.list.find((l) => l.id === key);
+ 	if (byId) return byId;
+@@ -68,6 +140,13 @@ function expressionResolveKey(idx, key) {
+ 	return idx.list.find((l) => l.label === key) || null;
+ }
+ 
++/**
++ * 将单条表情覆写补丁写入暂存 `Map`（`variant` 与 `href` 互斥；非法变体名会被忽略）。
++ *
++ * @param {Map<string, Object>} store - 暂存覆写表。
++ * @param {Object} layer - 目标图层索引项。
++ * @param {{ visible?: boolean, variant?: string, href?: string }} patch - 覆写项。
++ */
+ function expressionPut(store, layer, patch) {
+ 	const cur = store.get(layer.id) || {};
+ 	if (patch.visible !== undefined) cur.visible = patch.visible;
+@@ -84,6 +163,12 @@ function expressionPut(store, layer, patch) {
+ 	store.set(layer.id, cur);
+ }
+ 
++/**
++ * 将暂存的图层覆写 `Map` 序列化为最简表情映射对象（仅含单一属性时输出简写标量，同时含主值与显隐时输出对象）。
++ *
++ * @param {Map<string, Object>} store - 暂存覆写表。
++ * @returns {Record<string, *>} 规范化后的表情覆盖映射。
++ */
+ function expressionSerialize(store) {
+ 	const out = {};
+ 	for (const [id, c] of store) {
+@@ -100,6 +185,13 @@ function expressionSerialize(store) {
+ 	return out;
+ }
+ 
++/**
++ * 校验并标准化单个表情预设的部件覆盖表：解析图层键名、过滤未知层与未知变体、透传含 `keep`/`release` 或顶层 `mode` 的控制指令。
++ *
++ * @param {Object} raw - 剥离元键后的原始表情部件映射。
++ * @param {{ list: Array<Object> }} idx - 图层索引对象。
++ * @returns {Record<string, *>} 可直接传给 `setEmotion()` 的标准表情映射表。
++ */
+ function validateExpressionMap(raw, idx) {
+ 	const store = new Map();
+ 	let modeValue;
+@@ -135,6 +227,14 @@ function validateExpressionMap(raw, idx) {
+ 	return out;
+ }
+ 
++/**
++ * 批量标准化 `animations.expressions` 下的所有命名表情预设。
++ *
++ * @param {Object} animations - `animations.json` 对象。
++ * @param {Object} image - `image.json` 对象。
++ * @param {Object} layout - `layout.json` 对象。
++ * @returns {{ presets: Record<string, { label: string, comment: string | null, map: Object }>, warnings: string[] }} 标准化后的表情预设字典与警告数组。
++ */
+ export function normalizeExpressionSpecs(animations, image, layout) {
+ 	const idx = expressionLayerIndex(image, layout);
+ 	const specs = animations?.expressions || {};
+@@ -154,6 +254,14 @@ export function normalizeExpressionSpecs(animations, image, layout) {
+ 	return { presets, warnings: [] };
+ }
+ 
++/**
++ * 将 `layout.hitRegions` 中的虚拟点击热区配置标准化为带 `virtualHit: true` 标记的虚拟图层数组。
++ * 每个热区可携带 `layers` / `parts` 代理名单，点击热区时会自动并入 `hitInfo` 供动作触发器匹配。
++ *
++ * @param {Object} layout - `layout.json` 对象。
++ * @param {{ width?: number, height?: number }} canvas - 角色画布尺寸（`place` 缺失时用于兜底整画布）。
++ * @returns {Array<Object>} 标准化后的虚拟命中区图层列表。
++ */
+ export function normalizeHitRegions(layout, canvas) {
+ 	const list = Array.isArray(layout?.hitRegions) ? layout.hitRegions : [];
+ 	const W = Number(canvas?.width) || 400;
+@@ -178,6 +286,15 @@ export function normalizeHitRegions(layout, canvas) {
+ 	});
+ }
+ 
++/**
++ * 解析并校验 `animations.blink` 眨眼规范（含眼别分组 `eyes`、参与图层花名册 `elements`、各眼开闭名单与可选循环编排 `pattern`）。
++ * 对配置中找不到的图层、归属冲突或格式错误生成人类可读的中文警告并安全跳过。
++ *
++ * @param {Object} animations - `animations.json` 对象。
++ * @param {Object} image - `image.json` 对象。
++ * @param {Object} layout - `layout.json` 对象。
++ * @returns {{ enabled: boolean, timing: Object, elements: Array<{ id: string, eye: string }>, eyes: Map<string, Object>, pattern: { loopMs: number, steps: Array<Object> } | null, warnings: string[] }} 标准化眨眼规范。
++ */
+ export function normalizeBlinkSpec(animations, image, layout) {
+ 	const spec = animations?.blink || {};
+ 	const warnings = [];
+@@ -262,9 +379,37 @@ export function normalizeBlinkSpec(animations, image, layout) {
+ 	};
+ }
+ 
++/**
++ * 将数值钳制在闭区间 `[lo, hi]` 内。
++ *
++ * @param {number} v - 输入值。
++ * @param {number} lo - 下界。
++ * @param {number} hi - 上界。
++ * @returns {number} 钳制后的数值。
++ */
+ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+ 
++/**
++ * 纸偶角色模型总控制器：整合渲染、骨骼、动画、动作、眨眼、视线追踪与表情覆写。
++ */
+ export class CharacterModel {
++	/**
++	 * 初始化角色模型实例及内部所有子系统（尚不操作舞台 DOM，需随后调用 `mount()` 与 `start()`）。
++	 *
++	 * @param {Object} opts - 角色模型构造参数。
++	 * @param {SVGSVGElement} opts.stage - 宿主页面中的舞台 `<svg id="sopp_stage">` 元素。
++	 * @param {string | null} [opts.svgText] - `svg-defs` 模式下的 `character.svg` 文本。
++	 * @param {string | null} [opts.flatText] - `svg-flat` 模式下的平铺 SVG 文本。
++	 * @param {Object} opts.layout - `layout.json` 布局与变体绑定数据。
++	 * @param {string | URL} [opts.assetBase] - 角色目录基准 URL（`png-atlas` 模式解析图片路径用）。
++	 * @param {Object} opts.image - `image.json` 材质与图层清单数据。
++	 * @param {Object} opts.animations - `animations.json` 眨眼、表情与关键帧片段数据。
++	 * @param {Object | null} [opts.gazeSpec] - `gaze.json` 视线追踪分组与模式配置。
++	 * @param {Object} [opts.gazeConfig] - 来自 `config.gaze` 的全局视线覆写项。
++	 * @param {Object | null} [opts.actionsSpec] - `actions.json` 动作与 `tapExpression` 配置。
++	 * @param {Object | null} [opts.skeletonSpec] - `skeleton.json` 骨骼树与分组定义。
++	 * @param {Object} [opts.appConfig] - 合并后的完整应用配置对象。
++	 */
+ 	constructor({ stage, svgText, flatText, layout, assetBase, image, animations, gazeSpec, gazeConfig, actionsSpec, skeletonSpec, appConfig }) {
+ 		this.stage = stage;
+ 		this.svgText = svgText;
+@@ -365,6 +510,11 @@ export class CharacterModel {
+ 		this._onPointerCancel = this._onPointerCancel.bind(this);
+ 	}
+ 
++	/**
++	 * 构造传给 `ActionEngine` 的宿主适配上下文，将动作引擎的时间、目标解析、片段存储、表情与台词请求桥接到本模型。
++	 *
++	 * @returns {Object} `ActionEngine` 所需的 `ctx` 对象。
++	 */
+ 	_buildActionCtx() {
+ 		const W = this.canvas.width;
+ 		const H = this.canvas.height;
+@@ -387,12 +537,25 @@ export class CharacterModel {
+ 		};
+ 	}
+ 
++	/**
++	 * 将动作引擎回调的生命周期事件转发为模型对外事件 `'action'`（结束时额外派发 `'actionend'`）。
++	 *
++	 * @param {'start'|'move'|'end'} phase - 动作阶段。
++	 * @param {string} name - 动作名称。
++	 * @param {Object} [extra={}] - 附加事件载荷。
++	 */
+ 	_emitAction(phase, name, extra = {}) {
+ 		const payload = { name, phase, ...extra };
+ 		this._emit('action', payload);
+ 		if (phase === 'end') this._emit('actionend', { name, ...extra });
+ 	}
+ 
++	/**
++	 * 重新拼装并写入单个图层的最终 SVG `transform` 属性：
++	 * 串联顺序为 `${bone} ${base} ${gaze} ${parts}`。
++	 *
++	 * @param {string} id - 图层 ID。
++	 */
+ 	_renderLayer(id) {
+ 		const g = this.layerEls.get(id);
+ 		if (!g) return;
+@@ -403,10 +566,18 @@ export class CharacterModel {
+ 		g.setAttribute('transform', `${bone} ${base} ${gaze} ${parts}`.trim());
+ 	}
+ 
++	/**
++	 * 刷新全部已挂载图层的 SVG `transform` 属性（骨骼矩阵变更或画布尺寸变更后调用）。
++	 */
+ 	_renderAllLayers() {
+ 		for (const id of this.layerEls.keys()) this._renderLayer(id);
+ 	}
+ 
++	/**
++	 * `SegmentStore` 变更回调：将受影响目标（`'figure'` 整体、骨骼/分组节点或普通图层）的新拼接变换同步到 DOM。
++	 *
++	 * @param {string} target - 发生片段变更的目标 ID。
++	 */
+ 	_composeTarget(target) {
+ 		const str = this.segments.compose(target);
+ 		if (target === 'figure') {
+@@ -421,6 +592,13 @@ export class CharacterModel {
+ 		this._renderLayer(target);
+ 	}
+ 
++	/**
++	 * 将动画关键帧中的目标键名解析为标准渲染目标 ID。
++	 * 解析优先级：`'figure'` → 骨骼/分组 ID → 图层 ID → 图层 `label` / `part` / `variants` 值。
++	 *
++	 * @param {string} key - 关键帧映射表中的目标键名。
++	 * @returns {string | null} 标准目标 ID；无法识别时返回 `null`。
++	 */
+ 	_resolveTarget(key) {
+ 		if (key === 'figure') return key;
+ 		if (typeof key !== 'string') return null;
+@@ -432,6 +610,14 @@ export class CharacterModel {
+ 		return found ? found.id : null;
+ 	}
+ 
++	/**
++	 * 解析动画片段在目标上的旋转/缩放枢轴坐标 `[px, py]`。
++	 * 骨骼/分组与 `'figure'` 默认使用局部 `[0, 0]`（骨骼自身矩阵已绕其 `pivot` 平移）；普通图层支持显式坐标、`'place'` 或 `'anchor'`。
++	 *
++	 * @param {string} id - 标准目标 ID。
++	 * @param {[number, number] | 'pivot' | 'local' | 'place' | 'anchor' | undefined} center - `clip.center` 配置。
++	 * @returns {[number, number]} 枢轴坐标 `[px, py]`。
++	 */
+ 	_centerOf(id, center) {
+ 		if (Array.isArray(center) && center.length >= 2) {
+ 			return [Number(center[0]) || 0, Number(center[1]) || 0];
+@@ -445,16 +631,32 @@ export class CharacterModel {
+ 		return layer ? this._pivotOf(layer, 'anchor') : [0, 0];
+ 	}
+ 
++	/**
++	 * 获取目标用于解析关键帧绝对/相对位置的基础参考点 `[bx, by]`。
++	 *
++	 * @param {string} id - 标准目标 ID。
++	 * @returns {[number, number]} 基准坐标。
++	 */
+ 	_baseOf(id) {
+ 		if (id === 'figure' || this.skeleton.hasNode(id)) return [0, 0];
+ 		const layer = this.layerMap.get(id);
+ 		return layer ? this._basePositionOf(layer) : [0, 0];
+ 	}
+ 
++	/**
++	 * 获取当前模型逻辑运行时间（毫秒）：运行中返回实时流逝时长，暂停时返回上一帧定格时间戳。
++	 *
++	 * @returns {number} 逻辑时间戳（毫秒）。
++	 */
+ 	_nowT() {
+ 		return this._running ? (performance.now() - this._t0) : this._lastFrameT;
+ 	}
+ 
++	/**
++	 * 结合 `config.gaze` 与 `gaze.json` 决定初始生效的视线模式（缺省或角色不支持时安全回退 `'off'`）。
++	 *
++	 * @returns {string} 生效的视线模式名称（如 `'mouse'`、`'click'`、`'user'`、`'off'`）。
++	 */
+ 	_resolveGazeMode() {
+ 		if (this.gazeConfig.enabled === false) return 'off';
+ 		const wanted = this.gazeConfig.mode || 'mouse';
+@@ -467,16 +669,32 @@ export class CharacterModel {
+ 		return wanted;
+ 	}
+ 
++	/**
++	 * 查询指定视线模式对应的模式配置对象（`'click'` 模式缺省时复用 `'mouse'` 配置）。
++	 *
++	 * @param {string} mode - 视线模式名称。
++	 * @returns {Object | null} 模式配置对象。
++	 */
+ 	_gazeSpecFor(mode) {
+ 		const modes = this.gazeSpec?.modes || {};
+ 		if (mode === 'click') return modes.click || modes.mouse || { showPupil: true };
+ 		return modes[mode] || null;
+ 	}
+ 
++	/**
++	 * 获取当前生效的视线追踪模式名称。
++	 *
++	 * @returns {string} 当前视线模式。
++	 */
+ 	getGazeMode() {
+ 		return this._gazeMode;
+ 	}
+ 
++	/**
++	 * 解析 `gaze.json` 中的 `groups` 并叠加全局数值配置，构造全部视线追踪分组运行对象。
++	 *
++	 * @returns {Array<Object>} 视线分组数组。
++	 */
+ 	_buildGazeGroups() {
+ 		const spec = this.gazeSpec || {};
+ 		const byId = new Map((this.image.layers || []).map((l) => [l.id, l]));
+@@ -485,6 +703,14 @@ export class CharacterModel {
+ 		return rawGroups.map((g) => this._makeGazeGroup(g, byId, overlay));
+ 	}
+ 
++	/**
++	 * 规范化单个视线追踪分组配置并解析其关联图层列表与平滑状态容器。
++	 *
++	 * @param {Object} raw - 原始分组配置。
++	 * @param {Map<string, Object>} byId - 图层 ID 索引表。
++	 * @param {Object} overlay - 来自 `config.gaze` 的全局覆写参数。
++	 * @returns {{ id: string, config: Object, layers: Array<Object>, offset: { x: number, y: number }, target: { x: number, y: number } }} 分组运行对象。
++	 */
+ 	_makeGazeGroup(raw, byId, overlay) {
+ 		const DEFAULTS = {
+ 			layers: [], single: false,
+@@ -508,23 +734,46 @@ export class CharacterModel {
+ 		};
+ 	}
+ 
++	/**
++	 * 按 ID 查找视线分组；未命中或省略 ID 时返回主分组（索引 0）。
++	 *
++	 * @param {string | null} id - 分组 ID。
++	 * @returns {Object | null} 分组运行对象。
++	 */
+ 	_gazeGroup(id) {
+ 		if (!this._gazeGroups.length) return null;
+ 		return this._gazeGroups.find((g) => g.id === id) || this._gazeGroups[0];
+ 	}
+ 
++	/**
++	 * 汇总全部视线分组涉及的去重图层列表。
++	 *
++	 * @returns {Array<Object>} 图层对象数组。
++	 */
+ 	_allGazeLayers() {
+ 		const out = [];
+ 		for (const g of this._gazeGroups) for (const l of g.layers) if (!out.includes(l)) out.push(l);
+ 		return out;
+ 	}
+ 
++	/**
++	 * 判断指定视线分组是否按单瞳模式处理（显式 `single: true` 或成员图层数不超过 1）。
++	 *
++	 * @param {Object | null} [group] - 视线分组对象，缺省检查主分组。
++	 * @returns {boolean} 单瞳模式返回 `true`。
++	 */
+ 	_isSinglePupil(group) {
+ 		const g = group || this._gazeGroup(null);
+ 		if (!g) return true;
+ 		return g.config.single === true || g.layers.length <= 1;
+ 	}
+ 
++	/**
++	 * 计算指定视线分组的实际平移边界约束（支持矩形 `rect`、椭圆 `ellipse` 及贴合眼白框部件 `part`/`clampToPart` 裁切）。
++	 *
++	 * @param {Object | null} [group] - 视线分组对象，缺省取主分组。
++	 * @returns {{ mode: string, minX: number, maxX: number, minY: number, maxY: number, ellipse: boolean, framePart: string | null, frameRect?: number[], partRect?: number[] }} 边界框配置。
++	 */
+ 	_gazeBounds(group) {
+ 		const g = group || this._gazeGroup(null);
+ 		const p = g ? g.config : (this._gazePupil || {});
+@@ -559,6 +808,12 @@ export class CharacterModel {
+ 		return out;
+ 	}
+ 
++	/**
++	 * 切换视线追踪模式（`'off'`、`'click'` 或 `gaze.json` 中声明的任意模式如 `'mouse'`/`'user'`）并刷新图层状态。
++	 *
++	 * @param {string} mode - 目标视线模式名。
++	 * @returns {boolean} 模式合法并切换成功返回 `true`，否则返回 `false`。
++	 */
+ 	setGazeMode(mode) {
+ 		if (mode !== 'off' && mode !== 'click' && !this.gazeSpec?.modes?.[mode]) return false;
+ 		this._gazeMode = mode;
+@@ -568,6 +823,13 @@ export class CharacterModel {
+ 		return true;
+ 	}
+ 	
++	/**
++	 * 运行时动态调整一个或多个视线分组的参数（移动幅度、缓动、死区、眼高中心、倍率、边界与基准偏移）。
++	 *
++	 * @param {Object} [patchObj={}] - 视线参数补丁。
++	 * @param {'primary'|'all'|string} [groupId='primary'] - 目标分组标识：`'primary'` 主分组、`'all'` 全部分组或具体分组 ID。
++	 * @returns {Object} 更新后的完整视线状态快照（同 `getGazeState()`）。
++	 */
+ 	setGazeParams(patchObj = {}, groupId = 'primary') {
+ 		const targets = groupId === 'all'
+ 			? this._gazeGroups
+@@ -589,18 +851,42 @@ export class CharacterModel {
+ 		return this.getGazeState();
+ 	}
+ 
++	/**
++	 * 手动指定虚拟指针视口坐标（用于无真实鼠标移动时调试或外部控制 `mouse`/`click` 视线追踪）。
++	 *
++	 * @param {number} x - 视口 X 坐标（像素）。
++	 * @param {number} y - 视口 Y 坐标（像素）。
++	 * @returns {Object} 最新视线状态快照。
++	 */
+ 	setPointer(x, y) {
+ 		this._pointer = { x: Number(x) || 0, y: Number(y) || 0, seen: true };
+ 		return this.getGazeState();
+ 	}
++	/**
++	 * 清除当前指针记录，令瞳孔在后续帧平滑回中。
++	 *
++	 * @returns {Object} 最新视线状态快照。
++	 */
+ 	clearPointer() { this._pointer.seen = false; return this.getGazeState(); }
+ 
++	/**
++	 * 在 `'user'` 静态视线模式下设定定点注视的视口坐标并立即重绘。
++	 *
++	 * @param {number} x - 目标视口 X 坐标。
++	 * @param {number} y - 目标视口 Y 坐标。
++	 * @returns {Object} 最新视线状态快照。
++	 */
+ 	lookAt(x, y) {
+ 		this._gazePoint = { x: Number(x) || 0, y: Number(y) || 0 };
+ 		this._applyStaticGaze();
+ 		this._renderAllLayers();
+ 		return this.getGazeState();
+ 	}
++	/**
++	 * 清除 `'user'` 模式下的定点注视坐标，恢复该模式默认的 `pupilOffset` 偏移。
++	 *
++	 * @returns {Object} 最新视线状态快照。
++	 */
+ 	clearLookAt() {
+ 		this._gazePoint = null;
+ 		this._applyStaticGaze();
+@@ -608,6 +894,12 @@ export class CharacterModel {
+ 		return this.getGazeState();
+ 	}
+ 
++	/**
++	 * 设置是否忽略一切鼠标/指针交互（开启后不响应点击、拖拽与视线移动）。
++	 *
++	 * @param {boolean} on - 设为 `true` 屏蔽指针交互。
++	 * @returns {boolean} 生效后的屏蔽状态。
++	 */
+ 	setIgnoreMouse(on) {
+ 		this._ignoreMouse = !!on;
+ 		if (this.appConfig) this.appConfig.ignore_mouse = this._ignoreMouse;
+@@ -619,8 +911,19 @@ export class CharacterModel {
+ 		}
+ 		return this._ignoreMouse;
+ 	}
++	/**
++	 * 查询当前是否开启了屏蔽指针交互开关。
++	 *
++	 * @returns {boolean} 屏蔽中返回 `true`。
++	 */
+ 	getIgnoreMouse() { return this._ignoreMouse; }
+ 
++	/**
++	 * 应用来自 `config.gaze` 的批量视线配置（模式启停与数值参数覆盖）。
++	 *
++	 * @param {Object} [cfg={}] - 视线配置补丁。
++	 * @returns {Object} 更新后的视线状态快照。
++	 */
+ 	applyGazeConfig(cfg = {}) {
+ 		if (cfg.enabled === false) this.setGazeMode('off');
+ 		else if (typeof cfg.mode === 'string') this.setGazeMode(cfg.mode);
+@@ -628,6 +931,13 @@ export class CharacterModel {
+ 		return this.getGazeState();
+ 	}
+ 
++	/**
++	 * 动态调整舞台逻辑画布尺寸，同步更新 `<svg>` 尺寸、`viewBox`、裁剪区矩形与骨骼画布中心。
++	 *
++	 * @param {number} width - 新逻辑宽度（无效时回退 400）。
++	 * @param {number} height - 新逻辑高度（无效时回退 600）。
++	 * @returns {{ width: number, height: number, viewBox: string }} 更新后的画布配置对象。
++	 */
+ 	setCanvasSize(width, height) {
+ 		const w = Number(width) || 400;
+ 		const h = Number(height) || 600;
+@@ -643,6 +953,11 @@ export class CharacterModel {
+ 		return this.canvas;
+ 	}
+ 
++	/**
++	 * 导出完整的视线追踪运行态诊断快照（含模式、各分组偏移与边界、可见性、当前表情及各眼眨眼状态）。
++	 *
++	 * @returns {Object} 视线状态诊断对象。
++	 */
+ 	getGazeState() {
+ 		const p = this._gazePupil;
+ 		const groups = this._gazeGroups.map((g) => ({
+@@ -687,21 +1002,47 @@ export class CharacterModel {
+ 			lock: (this._gazeMode === 'click' && this._pointer.seen) ? { ...this._pointer } : null
+ 		};
+ 	}
++	/**
++	 * 订阅模型事件（常用事件：`'tap'`、`'hit'`、`'action'`、`'actionend'`、`'say'`、`'emotion'`、`'expression'`、`'gaze'`）。
++	 *
++	 * @param {string} name - 事件名。
++	 * @param {(payload: Object) => void} fn - 事件处理函数。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	on(name, fn) {
+ 		if (!this._listeners.has(name)) this._listeners.set(name, new Set());
+ 		this._listeners.get(name).add(fn);
+ 		return this;
+ 	}
+ 
++	/**
++	 * 取消订阅指定模型事件监听器。
++	 *
++	 * @param {string} name - 事件名。
++	 * @param {Function} fn - 之前注册的回调函数。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	off(name, fn) {
+ 		this._listeners.get(name)?.delete(fn);
+ 		return this;
+ 	}
+ 
++	/**
++	 * 同步通知指定事件的全部监听器。
++	 *
++	 * @param {string} name - 事件名。
++	 * @param {Object} payload - 事件载荷。
++	 */
+ 	_emit(name, payload) {
+ 		for (const fn of this._listeners.get(name) || []) fn(payload);
+ 	}
+ 
++	/**
++	 * 按优先级 `byPart` → `byLayer` → `byRegion` → 根级默认 配置，从 `actions.json` 的 `tapExpression` 中查找命中的点击切表情候选规则。
++	 *
++	 * @param {{ partHrefs?: string[], layerIds?: string[], region?: string | null }} payload - 点击命中信息。
++	 * @returns {Object | null} 首个包含有效 `pool` 或 `expression` 的规则对象。
++	 */
+ 	_tapPoolFor(payload) {
+ 		const cfg = this.tapExpression;
+ 		if (!cfg) return null;
+@@ -730,6 +1071,12 @@ export class CharacterModel {
+ 		return null;
+ 	}
+ 
++	/**
++	 * 派发 `'tap'` 点击事件；若外部监听器（如 `app.js` 对话系统）未将 `payload.expressionHandled` 置为真，
++	 * 则按 `actionsSpec.tapExpression` 执行兜底点击切表情逻辑并派发 `'expression'` 事件。
++	 *
++	 * @param {Object} payload - 点击载荷对象。
++	 */
+ 	_emitTap(payload) {
+ 		this._emit('tap', payload);
+ 		if (payload.expressionHandled) return;
+@@ -763,6 +1110,16 @@ export class CharacterModel {
+ 		});
+ 	}
+ 
++	/**
++	 * 将角色完整挂载到舞台 `<svg>` DOM：
++	 * 1. 初始化舞台 `viewBox` 与素材源（`createAssetSource`），拍摄默认盒/显隐快照；
++	 * 2. 构建画布裁剪 `<clipPath>`、`paperEl`、`figureEl` 及所有可见图层与虚拟热区节点；
++	 * 3. 启动常驻循环动画、应用初始表情/眨眼/视线并执行第 0 帧渲染；
++	 * 4. 在 `body` 与 `window` 上注册全局指针事件监听，记录新增 DOM 节点以便 `destroy()` 无痕卸载。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 * @throws {Error} 素材源创建失败或可见图层引用了不存在素材时抛出异常。
++	 */
+ 	mount() {
+ 		const canvas = this.canvas;
+ 		const beforeMount = new Set(this.stage.childNodes);
+@@ -862,6 +1219,12 @@ export class CharacterModel {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 校验普通图层定义是否完整：须含 `id`、所有素材/变体引用均以 `#` 开头且存在于 `this.source`，且多变体层须含合法的 `default` 变体。
++	 *
++	 * @param {Object} layer - 待校验图层对象。
++	 * @throws {Error} 校验失败时抛出详细中文错误信息。
++	 */
+ 	_validateLayer(layer) {
+ 		if (layer.virtualHit) return this;
+ 		if (!layer.id) throw new Error('存在缺少 id 的层');
+@@ -881,6 +1244,13 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 从指针事件中提取完整的命中信息（区域名 `region`、命中的所有图层 ID 列表 `layerIds` 与素材引用列表 `partHrefs`）。
++	 * 除了检查 `event.target` 祖先链外，还会通过 `document.elementsFromPoint` 穿透收集同坐标下被覆盖的底层元素及虚拟热区代理层。
++	 *
++	 * @param {PointerEvent} event - 指针事件对象。
++	 * @returns {{ region: string | null, layerIds: string[], partHrefs: string[] }} 命中结果。
++	 */
+ 	_hitInfo(event) {
+ 		const t = event.target;
+ 		const hitEl = t.closest?.('[data-hit]');
+@@ -923,10 +1293,22 @@ export class CharacterModel {
+ 		};
+ 	}
+ 
++	/**
++	 * 提取指针事件的视口坐标 `{ x, y }`。
++	 *
++	 * @param {PointerEvent} event - 指针事件。
++	 * @returns {{ x: number, y: number }} 视口像素坐标。
++	 */
+ 	_pointOf(event) {
+ 		return { x: event.clientX ?? 0, y: event.clientY ?? 0 };
+ 	}
+ 
++	/**
++	 * 指针按下主处理函数：广播 `'hit'`、在 `'click'` 视线模式下锁定注视点、尝试武装拖拽动作，
++	 * 未命中拖拽时直接触发一次性点击动作及 `'tap'` 事件。
++	 *
++	 * @param {PointerEvent} event - 原生指针按下事件。
++	 */
+ 	_onPointerDown(event) {
+ 		if (this._ignoreMouse) return;
+ 		const info = this._hitInfo(event);
+@@ -949,14 +1331,42 @@ export class CharacterModel {
+ 		if (info.region) this._emitTap({ ...info, event });
+ 	}
+ 
++	/**
++	 * 指针移动事件包装入口（便于原型覆写或调试打桩，实际逻辑见 `_onPointerMoveImpl`）。
++	 *
++	 * @param {PointerEvent} event - 原生指针移动事件。
++	 */
+ 	_onPointerMove(event) { this._onPointerMoveImpl(event); }
++	/**
++	 * 指针抬起事件包装入口（实际逻辑见 `_onPointerUpImpl`）。
++	 *
++	 * @param {PointerEvent} event - 原生指针抬起事件。
++	 */
+ 	_onPointerUp(event) { this._onPointerUpImpl(event); }
++	/**
++	 * 指针中断事件包装入口（实际逻辑见 `_onPointerCancelImpl`）。
++	 *
++	 * @param {PointerEvent} event - 原生指针中断事件。
++	 */
+ 	_onPointerCancel(event) { this._onPointerCancelImpl(event); }
+ 
++	/**
++	 * 根据变体名获取图层实际引用的素材 `#id`（无变体层返回 `layer.part`）。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {string | null} variant - 变体名称。
++	 * @returns {string | undefined} 素材引用（含 `#`）。
++	 */
+ 	_hrefOf(layer, variant) {
+ 		return layer.variants ? layer.variants[variant] : layer.part;
+ 	}
+ 
++	/**
++	 * 决出多变体图层当前应当展示的变体名（优先采用 `_emotion` 中 `keep` 锁定变体或当前覆写变体，否则回退 `layer.default`）。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @returns {string | null} 生效的变体名；单素材层返回 `null`。
++	 */
+ 	_resolveVariant(layer) {
+ 		if (!layer.variants) return null;
+ 		const ov = this._emotion?.get(layer.id);
+@@ -969,6 +1379,13 @@ export class CharacterModel {
+ 		return layer.default;
+ 	}
+ 
++	/**
++	 * 解析 `setEmotion({ mode, ... })` 中的整表 `keep` / `release` 控制策略。
++	 * 支持布尔/字符串全局模式、需锁定键数组，或 `{ [key]: 'keep' | 'release' }` 逐项映射。
++	 *
++	 * @param {boolean | string | string[] | Record<string, boolean | string>} mode - `mode` 字段值。
++	 * @returns {{ all: boolean, releaseAll: boolean, keepKeys: Set<string>, releaseKeys: Set<string> }} 解析后的锁定策略。
++	 */
+ 	_parseKeepMode(mode) {
+ 		const res = { all: false, releaseAll: false, keepKeys: new Set(), releaseKeys: new Set() };
+ 		if (mode === true || mode === 'keep') { res.all = true; return res; }
+@@ -986,6 +1403,12 @@ export class CharacterModel {
+ 		return res;
+ 	}
+ 
++	/**
++	 * 判断表情映射表中的 `mode` 字段是锁定控制指令（而非恰巧叫 `mode` 的图层名）。
++	 *
++	 * @param {Object} map - 传入 `setEmotion` 的对象。
++	 * @returns {boolean} 应按控制模式解析返回 `true`。
++	 */
+ 	_isModeKey(map) {
+ 		if (!Object.prototype.hasOwnProperty.call(map, 'mode')) return false;
+ 		const v = map.mode;
+@@ -994,10 +1417,24 @@ export class CharacterModel {
+ 			.includes(v.toLowerCase());
+ 	}
+ 
++	/**
++	 * 检查某图层是否命中 `keepKeys` / `releaseKeys` 集合（兼容原始键名、图层 ID 与图层标签）。
++	 *
++	 * @param {Set<string>} keys - 键名集合。
++	 * @param {string} key - 原始输入键。
++	 * @param {Object} layer - 解析后的图层对象。
++	 * @returns {boolean} 命中返回 `true`。
++	 */
+ 	_keepHit(keys, key, layer) {
+ 		return keys.has(key) || keys.has(layer.id) || (!!layer.label && keys.has(layer.label));
+ 	}
+ 
++	/**
++	 * 解包对象形态的单层情绪覆写值（如 `{ variant: 'smile', visible: true, keep: true }` 或 `{ release: true }`）。
++	 *
++	 * @param {*} value - `setEmotion` 映射表中某个图层对应的值。
++	 * @returns {{ value: *, visible: boolean | undefined, keep: boolean, release: boolean } | null} 解包结果；非结构化覆写对象时返回 `null`。
++	 */
+ 	_unwrapEmotionValue(value) {
+ 		if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+ 		const keys = ['value', 'variant', 'href', 'visible', 'keep', 'release'];
+@@ -1013,6 +1450,16 @@ export class CharacterModel {
+ 		};
+ 	}
+ 
++	/**
++	 * 应用细粒度部件/图层情绪覆写表。
++	 * 支持布尔显隐（含字符串别名）、变体名切换、直接指定素材 `#id`、对象配置 `{ value/variant/href, visible, keep, release }`
++	 * 以及整表 `mode` 锁定控制。受 `keep` 锁定的图层会被后续普通写入忽略，直至显式 `release` 或 `clearEmotion({ all: true })`。
++	 *
++	 * @param {Record<string, *>} [map={}] - 图层键名（ID / `#part` / `label`）到覆写值的映射对象。
++	 * @param {{ preset?: boolean }} [opts={}] - 内部选项：`preset: true` 标记来自命名表情预设，允许眨眼系统正常接管眼部显隐。
++	 * @returns {Object} 更新后的完整情绪状态快照（同 `getEmotion()`）。
++	 * @throws {Error} 参数非对象、找不到目标层、素材不存在、变体不存在或值类型不支持时抛出异常。
++	 */
+ 	setEmotion(map = {}, opts = {}) {
+ 		if (!map || typeof map !== 'object' || Array.isArray(map)) {
+ 			throw new Error('setEmotion 参数应为对象');
+@@ -1082,6 +1529,13 @@ export class CharacterModel {
+ 		return this.getEmotion();
+ 	}
+ 
++	/**
++	 * 清除已应用的部件情绪覆写，将受影响元素的 `box` 与图层可见性恢复至 `mount()` 时拍摄的初始快照。
++	 * 默认保留所有带 `keep` 锁定的图层；传入 `true` / `'all'` / `{ all: true }` 时一并解锁清除。
++	 *
++	 * @param {boolean | 'all' | string[] | { all?: boolean, only?: string[] }} [opts={}] - 清理范围控制参数。
++	 * @returns {Object} 清理后的情绪状态快照。
++	 */
+ 	clearEmotion(opts = {}) {
+ 		const all = opts === true || opts === 'all'
+ 			|| (opts && typeof opts === 'object' && opts.all === true);
+@@ -1180,6 +1634,11 @@ export class CharacterModel {
+ 		return this.getEmotion();
+ 	}
+ 
++	/**
++	 * 返回当前情绪/表情及所有图层的完整诊断快照（含当前覆写表、`keep` 锁定列表、预设表情列表与各层 DOM 挂载态）。
++	 *
++	 * @returns {{ overrides: Record<string, Object>, keeps: string[], presets: string[], expressionMap: Object, expression: string, gazeMode: string, layers: Array<Object> }} 情绪状态快照。
++	 */
+ 	getEmotion() {
+ 		const layers = (this.image.layers || []).map((l) => ({
+ 			id: l.id,
+@@ -1200,6 +1659,13 @@ export class CharacterModel {
+ 			layers
+ 		};
+ 	}
++	/**
++	 * 将情绪覆写值中的布尔及常见显隐关键字（`true`/`false`/`null` 及 `'show'/'on'/'visible'/'true'/'1'`、`'hide'/'off'/'hidden'/'false'/'0'`）转为布尔值。
++	 * 注意：数值 `0`/`1` 不在本方法转换范围内，会返回 `undefined`。
++	 *
++	 * @param {*} v - 待解析的值。
++	 * @returns {boolean | undefined} 转换后的布尔显隐值，无法识别时返回 `undefined`。
++	 */
+ 	//-- 请留下，用于接招（非 boolean 输入转换）
+ 	_parseEmotionBool(v) {
+ 		if (v === true) return true;
+@@ -1212,6 +1678,12 @@ export class CharacterModel {
+ 		return undefined;
+ 	}
+ 
++	/**
++	 * 按优先级 `layer.id` → `#part` / `variants` 值 → `layer.label` 查找对应的图层定义对象。
++	 *
++	 * @param {string} key - 图层标识、素材引用或中文标签。
++	 * @returns {Object | null} 命中的图层定义对象；未找到返回 `null`。
++	 */
+ 	_resolveEmotionLayer(key) {
+ 		const list = this.image.layers || [];
+ 		const byId = list.find((l) => l.id === key);
+@@ -1224,6 +1696,12 @@ export class CharacterModel {
+ 		return list.find((l) => l.label === key) || null;
+ 	}
+ 
++	/**
++	 * 计算图层在当前情绪覆写状态下的最终有效素材引用（优先级：`ov.href` > `ov.variant` > `default` 变体 > `layer.part`）。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @returns {string | null} 素材引用（含 `#`）或 `null`。
++	 */
+ 	_emotionHrefOf(layer) {
+ 		const ov = this._emotion.get(layer.id);
+ 		if (ov?.href) return ov.href;
+@@ -1232,6 +1710,10 @@ export class CharacterModel {
+ 		return layer.part || null;
+ 	}
+ 
++	/**
++	 * 在挂载阶段保存所有 `image.elements` 的原始 `box`/`visibleBox` 及各图层与 `bindings` 的初始 `visible` 快照，
++	 * 供后续显隐恢复与 `clearEmotion()` 还原使用。
++	 */
+ 	_snapshotEmotionDefaults() {
+ 		this._emotionDefaults.clear();
+ 		for (const [href, p] of Object.entries(this.image?.elements || {})) {
+@@ -1249,11 +1731,22 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 获取用于 `png-atlas` 隐藏独占元素时的透明裁切框（优先使用图集中声明的 `#blank` 元素，否则取 `[0, 0, 1, 1]`）。
++	 *
++	 * @returns {[number, number, number, number]} 透明区域裁切框。
++	 */
+ 	_transparentBox() {
+ 		const blank = this.image?.elements?.['#blank']?.box;
+ 		return (Array.isArray(blank) && blank.length === 4) ? blank.slice() : [0, 0, 1, 1];
+ 	}
+ 
++	/**
++	 * 将曾被 `_transparentPartBox` 置为透明框的元素恢复回其原始可见 `box`（原无 `box` 的独立图则删除临时 `box`）。
++	 *
++	 * @param {string} href - 素材引用（含 `#`）。
++	 * @returns {boolean} 执行了恢复检查返回 `true`，找不到元素或无备份返回 `false`。
++	 */
+ 	_restorePartBox(href) {
+ 		const p = this.image?.elements?.[href];
+ 		if (!p) return false;
+@@ -1265,6 +1758,11 @@ export class CharacterModel {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 备份元素当前的可见 `box` 至 `p.visibleBox`，并将其 `p.box` 替换为透明框以在 `png-atlas` 下隐去该部件。
++	 *
++	 * @param {string} href - 素材引用（含 `#`）。
++	 */
+ 	_transparentPartBox(href) {
+ 		const p = this.image?.elements?.[href];
+ 		if (!p) return;
+@@ -1274,6 +1772,13 @@ export class CharacterModel {
+ 		p.box = this._transparentBox();
+ 	}
+ 
++	/**
++	 * 按需惰性物化初始隐藏（未在 `mount()` 建 DOM）的图层，并严格依据 `this._layoutOrder` 插入 `figureEl` 中正确的绘制层序位置。
++	 *
++	 * @param {Object} layer - 图层定义对象。
++	 * @param {string} href - 初始绑定的素材引用（含 `#`）。
++	 * @returns {SVGGElement} 已存在或新建并挂载的图层 `<g>` 元素。
++	 */
+ 	_materializeLayer(layer, href) {
+ 		if (this.layerEls.has(layer.id)) return this.layerEls.get(layer.id);
+ 		this._validateLayer(layer);
+@@ -1299,6 +1804,9 @@ export class CharacterModel {
+ 		return g;
+ 	}
+ 
++	/**
++	 * 遍历当前 `_emotion` 覆写表，将各图层的显隐状态同步应用到数据与 DOM（需要显示时自动惰性物化）。
++	 */
+ 	_applyEmotionVisibility() {
+ 		for (const [id, ov] of this._emotion) {
+ 			const layer = (this.image.layers || []).find((l) => l.id === id);
+@@ -1312,6 +1820,12 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 统计有多少个图层（通过 `part` 或 `variants`）共同引用了同一素材 `href`，用于决定隐藏时能否安全修改共享 `elements[href].box`。
++	 *
++	 * @param {string} href - 素材引用（含 `#`）。
++	 * @returns {number} 引用该素材的图层总数。
++	 */
+ 	_hrefRefCount(href) {
+ 		let n = 0;
+ 		for (const l of this.image.layers || []) {
+@@ -1320,6 +1834,13 @@ export class CharacterModel {
+ 		return n;
+ 	}
+ 
++	/**
++	 * 切换单个图层的显示或隐藏状态：
++	 * 独占素材在隐藏时采用透明裁切框（`_transparentPartBox`），共享素材改用 `<g visibility="hidden">`；显示时按需恢复裁切框并惰性物化 DOM。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {boolean} shown - `true` 显示、`false` 隐藏。
++	 */
+ 	_setLayerShown(layer, shown) {
+ 		const href = this._emotionHrefOf(layer);
+ 		const bind = this.layout?.bindings?.[layer.id];
+@@ -1341,6 +1862,9 @@ export class CharacterModel {
+ 		if (node && href) this.source.apply(node, href);
+ 	}
+ 
++	/**
++	 * 刷新所有存在情绪覆写的图层节点，使新的 `href` 或 `box` 立即生效于渲染节点。
++	 */
+ 	_refreshEmotionNodes() {
+ 		for (const [id] of this._emotion) {
+ 			const layer = (this.image.layers || []).find((l) => l.id === id);
+@@ -1351,6 +1875,9 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 情绪状态变更后的统一提交管道：更新显隐 → 刷新节点素材 → 重算变体与眨眼 → 派发 `'emotion'` 事件。
++	 */
+ 	_applyEmotion() {
+ 		this._applyEmotionVisibility();
+ 		this._refreshEmotionNodes();
+@@ -1358,10 +1885,16 @@ export class CharacterModel {
+ 		this._emitEmotion();
+ 	}
+ 
++	/**
++	 * 当存在 `'emotion'` 监听器时广播最新情绪状态快照。
++	 */
+ 	_emitEmotion() {
+ 		if (this._listeners?.has('emotion')) this._emit('emotion', this.getEmotion());
+ 	}
+ 
++	/**
++	 * 重新应用所有多变体图层及直换 `href` 图层的素材状态，并随后叠加眨眼显隐控制。
++	 */
+ 	_applyVariants() {
+ 		for (const layer of this.image.layers) {
+ 			const ov = this._emotion?.get(layer.id);
+@@ -1371,6 +1904,12 @@ export class CharacterModel {
+ 		this._applyBlinkVisibility();
+ 	}
+ 
++	/**
++	 * 对单个图层应用指定变体或情绪直换 `href`；若图层当前未处于隐藏状态，顺带确保其裁切框已恢复。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {string | null} variant - 变体名称。
++	 */
+ 	_applyOneVariant(layer, variant) {
+ 		const g = this.layerEls.get(layer.id);
+ 		const node = g?.querySelector('[data-part-href]');
+@@ -1385,6 +1924,11 @@ export class CharacterModel {
+ 		this.source.apply(node, href);
+ 	}
+ 
++	/**
++	 * 将当前各眼眨眼状态机（`_blinkMachines`）的开闭状态应用到眼部图层显隐：
++	 * 处于闭眼态（`'closed'`）的眼别会显示其 `closed` 名单并隐藏其余眼部图层；
++	 * 若某图层被用户通过 `keep` 或非预设 `setEmotion` 手动接管，则眨眼系统自动让步跳过该层。
++	 */
+ 	_applyBlinkVisibility() {
+ 		const b = this._blink;
+ 		const forced = new Set();
+@@ -1430,6 +1974,11 @@ export class CharacterModel {
+ 		this._applyStaticGaze();
+ 	}
+ 
++	/**
++	 * 解除眨眼系统对指定图层的临时显隐接管，恢复图层自身的 `visible` / `binding.visible` 状态。
++	 *
++	 * @param {string} id - 图层 ID。
++	 */
+ 	_blinkRelease(id) {
+ 		const g = this.layerEls.get(id);
+ 		if (!g) return;
+@@ -1439,6 +1988,13 @@ export class CharacterModel {
+ 		if (layer?.visible === false || bind?.visible === false) g.setAttribute('visibility', 'hidden');
+ 	}
+ 
++	/**
++	 * 切换到指定的命名表情预设：清除上一轮非 `keep` 情绪覆写，再以 `{ preset: true }` 应用目标预设的部件覆盖表。
++	 * 若目标预设不存在，则静默忽略并返回 `this`（不抛出异常）。
++	 *
++	 * @param {string} name - `animations.expressions` 中声明的表情预设名。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setExpression(name) {
+ 		const preset = this._expressionPresets?.[name];
+ 		if (!preset) return this;
+@@ -1453,6 +2009,9 @@ export class CharacterModel {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 挂载完成后应用 `animations.initialExpression` 指定的初始表情；若预设缺失或应用失败则降级到素材默认变体。
++	 */
+ 	_applyInitialExpression() {
+ 		const preset = this._expressionPresets?.[this.expression];
+ 		if (!preset) {
+@@ -1469,6 +2028,11 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 按预设表情表顺序循环切换到下一个表情。
++	 *
++	 * @returns {string} 切换后的当前表情名。
++	 */
+ 	nextExpression() {
+ 		const cycle = this.listExpressions();
+ 		if (!cycle.length) return this.expression;
+@@ -1478,26 +2042,61 @@ export class CharacterModel {
+ 		return next;
+ 	}
+ 
++	/**
++	 * 获取当前生效的命名表情 ID。
++	 *
++	 * @returns {string} 表情名称。
++	 */
+ 	getExpression() {
+ 		return this.expression;
+ 	}
+ 
++	/**
++	 * 获取当前命名表情的显示标签（`$label`，未配置时返回表情 ID 本身）。
++	 *
++	 * @returns {string} 表情可读标签。
++	 */
+ 	getExpressionLabel() {
+ 		return this._expressionPresets?.[this.expression]?.label || this.expression;
+ 	}
+ 
++	/**
++	 * 列出角色定义的所有预设表情名称数组。
++	 *
++	 * @returns {string[]} 表情预设 ID 列表。
++	 */
+ 	listExpressions() {
+ 		return Object.keys(this._expressionPresets || {});
+ 	}
+ 
++	/**
++	 * 检查指定名称的预设表情是否存在。
++	 *
++	 * @param {string} name - 表情名。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	hasExpression(name) {
+ 		return !!this._expressionPresets?.[name];
+ 	}
+ 
++	/**
++	 * 获取指定表情（省略时取当前表情）标准化后的部件覆盖表拷贝。
++	 *
++	 * @param {string} [name] - 表情名。
++	 * @returns {Record<string, *>} 部件覆盖映射表拷贝。
++	 */
+ 	getExpressionMap(name) {
+ 		return { ...(this._expressionPresets?.[name || this.expression]?.map || {}) };
+ 	}
+ 
++	/**
++	 * 通用情绪/表情应用入口（供对话系统与 `window.sopp_setEmotion` 调用）：
++	 * - 传入字符串：支持预设名、`'--cycle'` 顺序轮播、`'--random'` 随机抽取；
++	 * - 传入对象：支持 `{ $expression, ...overrides }` 先切换基础预设（`$expression` 亦支持 `'--cycle'`/`'--random'`），再叠加细粒度部件覆盖。
++	 *
++	 * @param {string | Object | null | undefined} emotion - 表情指令。
++	 * @returns {string} 应用后的当前命名表情 ID。
++	 */
+ 	applyEmotion(emotion) {
+ 		if (emotion == null) return this.expression;
+ 
+@@ -1534,23 +2133,41 @@ export class CharacterModel {
+ 		return this.expression;
+ 	}
+ 
++	/**
++	 * 记录最新指针视口坐标供实时视线追踪使用。
++	 *
++	 * @param {PointerEvent} event - 指针移动事件。
++	 */
+ 	_onGazeMove(event) {
+ 		this._pointer.x = event.clientX ?? 0;
+ 		this._pointer.y = event.clientY ?? 0;
+ 		this._pointer.seen = true;
+ 	}
+ 
++	/**
++	 * 在 `'click'` 视线模式下将点击位置记录为锁定注视点。
++	 *
++	 * @param {PointerEvent} event - 指针按下事件。
++	 */
+ 	_setGazeFromEvent(event) {
+ 		const p = this._pointOf(event);
+ 		this._pointer = { x: p.x, y: p.y, seen: true };
+ 	}
+ 
++	/**
++	 * 指针移动核心处理：在 `'mouse'` 视线模式下更新指针坐标，并同步推进 `ActionEngine` 拖拽状态。
++	 *
++	 * @param {PointerEvent} event - 指针移动事件。
++	 */
+ 	_onPointerMoveImpl(event) {
+ 		if (this._ignoreMouse) return;
+ 		if (this._gazeMode === 'mouse' && this._gazeModeSpec?.showPupil) this._onGazeMove(event);
+ 		this.actions.pointerMove(this._pointOf(event), this._nowT());
+ 	}
+ 
++	/**
++	 * 指针抬起核心处理：结算拖拽；若 `ActionEngine` 判定本次未超起手阈值（返回 `'tap'`），则补发之前暂存的点击事件。
++	 */
+ 	_onPointerUpImpl() {
+ 		if (this._ignoreMouse) return;
+ 		const result = this.actions.pointerUp(this._nowT());
+@@ -1560,12 +2177,22 @@ export class CharacterModel {
+ 		this._pendingTap = null;
+ 	}
+ 
++	/**
++	 * 指针意外中断核心处理：取消进行中的拖拽并清空暂存点击。
++	 */
+ 	_onPointerCancelImpl() {
+ 		if (this._ignoreMouse) return;
+ 		this.actions.pointerCancel(this._nowT());
+ 		this._pendingTap = null;
+ 	}
+ 
++	/**
++	 * 获取图层所属视线分组的静态基础偏移 `translate(offset.x, offset.y)` 字符串。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {Object | null} [group] - 可选视线分组对象。
++	 * @returns {string} 基础平移字符串或空串。
++	 */
+ 	_gazeBaseTransform(layer, group) {
+ 		const g = group || this._gazeGroupForLayer(layer.id);
+ 		const o = (g ? g.config : (this._gazePupil || {})).offset || {};
+@@ -1573,12 +2200,24 @@ export class CharacterModel {
+ 		return `translate(${o.x}, ${o.y})`;
+ 	}
+ 
++	/**
++	 * 更新单个图层的视线平移通道 `_gazeExtras` 并触发该图层重绘。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {string} str - 视线 SVG 变换字符串（空串表示移除）。
++	 */
+ 	_setGazeTransform(layer, str) {
+ 		if (str) this._gazeExtras.set(layer.id, str);
+ 		else this._gazeExtras.delete(layer.id);
+ 		this._renderLayer(layer.id);
+ 	}
+ 
++	/**
++	 * 根据图层 ID 反查所属的视线分组（未命中则返回主分组）。
++	 *
++	 * @param {string} layerId - 图层 ID。
++	 * @returns {Object | null} 视线分组对象。
++	 */
+ 	_gazeGroupForLayer(layerId) {
+ 		for (const g of this._gazeGroups) {
+ 			if (g.layers.some((l) => l.id === layerId)) return g;
+@@ -1586,6 +2225,9 @@ export class CharacterModel {
+ 		return this._gazeGroup(null);
+ 	}
+ 
++	/**
++	 * 在 `'user'` 静态视线模式下计算并应用单瞳组的固定偏移（`modes.user.pupilOffset`）或 `lookAt()` 定点偏移。
++	 */
+ 	_applyStaticGaze() {
+ 		if (this._gazeMode !== 'user') return;
+ 		const so = this._gazeModeSpec?.pupilOffset || { x: 0, y: 0 };
+@@ -1612,6 +2254,10 @@ export class CharacterModel {
+ 		}
+ 	}
+ 
++	/**
++	 * 视线追踪每帧步进更新：在 `'mouse'` 或 `'click'` 模式下，结合舞台视口矩形、眼高中心、死区、边界（矩形/椭圆）
++	 * 与缓动系数（`ease`）计算各组平滑偏移，并刷新组内非隐藏且未 `keep` 锁定图层的视线变换。
++	 */
+ 	_gazeTick() {
+ 		const tracking = this._gazeMode === 'mouse' || this._gazeMode === 'click';
+ 		if (!tracking || !this._gazeModeSpec?.showPupil) return;
+@@ -1661,6 +2307,11 @@ export class CharacterModel {
+ 		if (this._listeners.has('gaze')) this._emit('gaze', this.getGazeState());
+ 	}
+ 
++	/**
++	 * 返回当前动画与变换片段绑定状态快照（用于调试排查活动片段与常驻循环）。
++	 *
++	 * @returns {{ segments: Array<Object>, autoplay: string[], active: string[] }} 动画绑定诊断对象。
++	 */
+ 	getAnimBindings() {
+ 		return {
+ 			segments: this.segments.describe(),
+@@ -1669,6 +2320,13 @@ export class CharacterModel {
+ 		};
+ 	}
+ 
++	/**
++	 * 计算普通图层用于关键帧旋转/缩放的枢轴点：`'place'` 取当前素材放置框几何中心，否则取 `layer.anchor`（回退顶部中心）。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @param {'place'|'anchor'|string} pivot - 枢轴模式。
++	 * @returns {[number, number]} 枢轴坐标 `[x, y]`。
++	 */
+ 	_pivotOf(layer, pivot) {
+ 		if (pivot === 'place') {
+ 			const href = this._hrefOf(layer, this._resolveVariant(layer));
+@@ -1678,6 +2336,12 @@ export class CharacterModel {
+ 		return layer.anchor || [this.canvas.width / 2, 0];
+ 	}
+ 
++	/**
++	 * 计算普通图层在画布中的基准中心位置（取 `place` 或 `box` 的几何中心，缺失时回退画布中心）。
++	 *
++	 * @param {Object} layer - 图层对象。
++	 * @returns {[number, number]} 基准中心 `[x, y]`。
++	 */
+ 	_basePositionOf(layer) {
+ 		const href = this._hrefOf(layer, this._resolveVariant(layer));
+ 		const p = this.layout?.parts?.[href]?.place || this.image?.elements?.[href]?.box;
+@@ -1685,6 +2349,12 @@ export class CharacterModel {
+ 		return [this.canvas.width / 2, this.canvas.height / 2];
+ 	}
+ 
++	/**
++	 * 眨眼状态机每帧步进更新：支持按周期编排 `pattern` 直接查表，或按各眼独立的 `open → closed → (gap → closed) → open`
++	 * 三态计时推进（含随机双眨眼概率）；仅当任意眼别状态切换时才触发 `_applyBlinkVisibility()`。
++	 *
++	 * @param {number} t - 当前模型运行时间戳（毫秒）。
++	 */
+ 	_blinkTick(t) {
+ 		const b = this._blink;
+ 		if (!b?.enabled || !this._blinkMachines.size) return;
+@@ -1733,11 +2403,21 @@ export class CharacterModel {
+ 		if (changed) this._applyBlinkVisibility();
+ 	}
+ 
++	/**
++	 * 按 `this._layoutOrder`（来自 `layout.order` + 末尾虚拟热区）返回待绘制的有序图层列表。
++	 *
++	 * @returns {Array<Object>} 从背景到前景排序的图层数组。
++	 */
+ 	_layersInDrawOrder() {
+ 		const byId = new Map((this.image.layers || []).map((l) => [l.id, l]));
+ 		return (this._layoutOrder || []).map((id) => byId.get(id)).filter(Boolean);
+ 	}
+ 
++	/**
++	 * 将 `layout.bindings` 中定义的 `part`、`variants` 和 `default` 合并回 `image.layers` 对应图层对象。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	_mergeLayoutVariants() {
+ 		const bindings = this.layout?.bindings || {};
+ 		const layers = this.image.layers || [];
+@@ -1760,96 +2440,274 @@ export class CharacterModel {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 骨骼姿态发生变更后的统一收尾：重绘全部已挂载图层并返回 `this`。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	_afterSkeletonChange() { this._renderAllLayers(); return this; }
+ 
++	// ===== 骨骼状态查询与控制代理接口（委托至 this.skeleton 并在写操作后重绘全部图层）=====
++	/** @returns {Array<Object>} 全部骨骼只读快照列表。 */
+ 	listBones()          { return this.skeleton.listBones(); }
++	/** @returns {Array<Object>} 全部骨骼分组只读快照列表。 */
+ 	listBoneGroups()     { return this.skeleton.listGroups(); }
++	/**
++	 * 查询图层所属骨骼 ID。
++	 * @param {string} id - 图层 ID。
++	 * @returns {string | null} 所属骨骼 ID。
++	 */
+ 	boneOfLayer(id)      { return this.skeleton.boneOfLayer(id); }
++	/**
++	 * 获取单根骨骼当前变换状态。
++	 * @param {string} id - 骨骼 ID。
++	 * @returns {Object | null} 状态对象或 `null`。
++	 */
+ 	getBoneState(id)     { return this.skeleton.getBoneState(id); }
++	/**
++	 * 获取单个分组当前变换状态。
++	 * @param {string} id - 分组 ID。
++	 * @returns {Object | null} 状态对象或 `null`。
++	 */
+ 	getGroupState(id)    { return this.skeleton.getGroupState(id); }
++	/** @returns {Object} 完整骨骼树诊断描述（同 `Skeleton.prototype.describe`）。 */
+ 	getSkeletonState()   { return this.skeleton.describe(); }
++	/** @returns {{ bones: Object, groups: Object }} 当前骨骼姿态快照。 */
+ 	skeletonSnapshot()   { return this.skeleton.snapshot(); }
++	/**
++	 * 从快照恢复全部骨骼与分组姿态并立即重绘。
++	 * @param {{ bones?: Object, groups?: Object }} snap - `skeletonSnapshot()` 返回的快照。
++	 * @returns {this} 返回自身。
++	 */
+ 	restoreSkeleton(snap){ this.skeleton.restore(snap); return this._afterSkeletonChange(); }
+ 
++	/**
++	 * 以绝对覆盖方式设置单根骨骼变换并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {Object} [patch={}] - 绝对变换属性。
++	 * @returns {this | false} 骨骼存在返回 `this`，否则返回 `false`。
++	 */
+ 	setBoneTransform(id, patch = {}) {
+ 		return this.skeleton.setBone(id, patch) ? this._afterSkeletonChange() : false;
+ 	}
++	/**
++	 * 以增量叠加方式调整单根骨骼变换并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {Object} [patch={}] - 增量变换属性。
++	 * @returns {this | false} 骨骼存在返回 `this`，否则返回 `false`。
++	 */
+ 	patchBoneTransform(id, patch = {}) {
+ 		return this.skeleton.patchBone(id, patch) ? this._afterSkeletonChange() : false;
+ 	}
++	/**
++	 * 相对当前角度旋转单根骨骼（增量）并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {number} deg - 旋转角度增量（度）。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	rotateBone(id, deg) { return this.patchBoneTransform(id, { rotation: deg }); }
++	/**
++	 * 绝对设置单根骨骼翻转选项并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {{ flipX?: boolean, flipY?: boolean }} [opts={}] - 翻转配置。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setBoneFlip(id, opts = {}) { return this.setBoneTransform(id, opts); }
++	/**
++	 * 水平翻转单根骨骼（省略 `on` 为取反切换）并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {boolean} [on] - 目标翻转状态。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	flipBoneX(id, on) {
+ 		return on === undefined
+ 			? this.patchBoneTransform(id, { flipX: true })
+ 			: this.setBoneTransform(id, { flipX: !!on });
+ 	}
++	/**
++	 * 垂直翻转单根骨骼（省略 `on` 为取反切换）并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {boolean} [on] - 目标翻转状态。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	flipBoneY(id, on) {
+ 		return on === undefined
+ 			? this.patchBoneTransform(id, { flipY: true })
+ 			: this.setBoneTransform(id, { flipY: !!on });
+ 	}
++	/**
++	 * 设置单根骨骼缩放比例并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {number} sx - X 轴缩放比。
++	 * @param {number} [sy=sx] - Y 轴缩放比（缺省同 `sx`）。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setBoneScale(id, sx, sy = sx) { return this.setBoneTransform(id, { scaleX: sx, scaleY: sy }); }
++	/**
++	 * 设置单根骨骼平移偏移并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @param {number} dx - X 平移量。
++	 * @param {number} dy - Y 平移量。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setBoneTranslate(id, dx, dy) { return this.setBoneTransform(id, { dx, dy }); }
++	/**
++	 * 将单根骨骼恢复初始姿态并重绘。
++	 * @param {string} id - 骨骼 ID。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	resetBone(id) { return this.skeleton.resetBone(id) ? this._afterSkeletonChange() : false; }
+ 
++	/**
++	 * 以绝对覆盖方式设置骨骼分组变换并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {Object} [patch={}] - 绝对变换补丁。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setGroupTransform(id, patch = {}) {
+ 		return this.skeleton.setGroup(id, patch) ? this._afterSkeletonChange() : false;
+ 	}
++	/**
++	 * 以增量叠加方式调整骨骼分组变换并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {Object} [patch={}] - 增量变换补丁。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	patchGroupTransform(id, patch = {}) {
+ 		return this.skeleton.patchGroup(id, patch) ? this._afterSkeletonChange() : false;
+ 	}
++	/**
++	 * 相对当前角度旋转骨骼分组（增量）并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {number} deg - 旋转角度增量（度）。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	rotateGroup(id, deg) { return this.patchGroupTransform(id, { rotation: deg }); }
++	/**
++	 * 绝对设置骨骼分组翻转选项并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {{ flipX?: boolean, flipY?: boolean }} [opts={}] - 翻转配置。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setGroupFlip(id, opts = {}) { return this.setGroupTransform(id, opts); }
++	/**
++	 * 水平翻转骨骼分组（省略 `on` 为取反切换）并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {boolean} [on] - 目标翻转状态。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	flipGroupX(id, on) {
+ 		return on === undefined
+ 			? this.patchGroupTransform(id, { flipX: true })
+ 			: this.setGroupTransform(id, { flipX: !!on });
+ 	}
++	/**
++	 * 垂直翻转骨骼分组（省略 `on` 为取反切换）并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {boolean} [on] - 目标翻转状态。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	flipGroupY(id, on) {
+ 		return on === undefined
+ 			? this.patchGroupTransform(id, { flipY: true })
+ 			: this.setGroupTransform(id, { flipY: !!on });
+ 	}
++	/**
++	 * 设置骨骼分组缩放比例并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @param {number} sx - X 轴缩放比。
++	 * @param {number} [sy=sx] - Y 轴缩放比（缺省同 `sx`）。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	setGroupScale(id, sx, sy = sx) { return this.setGroupTransform(id, { scaleX: sx, scaleY: sy }); }
++	/**
++	 * 将指定骨骼分组重置至初始姿态并重绘。
++	 * @param {string} id - 分组 ID。
++	 * @returns {this | false} 操作结果。
++	 */
+ 	resetGroup(id) { return this.skeleton.resetGroup(id) ? this._afterSkeletonChange() : false; }
+ 
++	/**
++	 * 批量应用骨骼与分组的绝对变换补丁并重绘。
++	 * @param {{ bones?: Object, groups?: Object }} [patch={}] - 批量状态补丁。
++	 * @returns {this} 返回自身。
++	 */
+ 	applySkeletonPatch(patch = {}) {
+ 		this.skeleton.applyPatch(patch);
+ 		return this._afterSkeletonChange();
+ 	}
++	/**
++	 * 将全部骨骼与分组恢复至初始姿态并重绘。
++	 * @returns {this} 返回自身。
++	 */
+ 	resetSkeleton() { this.skeleton.resetAll(); return this._afterSkeletonChange(); }
+ 
++	// ===== 动作控制代理接口 =====
++	/** @returns {Array<{ name: string, def: Object }>} 当前角色全部有效动作列表。 */
+ 	listActions() {
+ 		return this.actions.list();
+ 	}
+ 
++	/**
++	 * 播放指定名称的一次性动作。
++	 * @param {string} name - 动作名称。
++	 * @param {number} [t] - 可选启动时间戳（毫秒）。
++	 * @returns {boolean} 成功启动或入队返回 `true`。
++	 */
+ 	playAction(name, t) {
+ 		return this.actions.play(name, t ?? this._nowT());
+ 	}
+ 
++	/**
++	 * 停止正在播放或排队中的指定动作。
++	 * @param {string} name - 动作名称。
++	 * @returns {boolean} 成功停止或移出队列返回 `true`。
++	 */
+ 	stopAction(name) {
+ 		return this.actions.end(name, { t: this._nowT() });
+ 	}
+ 
++	/**
++	 * 查询指定动作是否处于运行态。
++	 * @param {string} name - 动作名称。
++	 * @returns {boolean} 正在播放或拖拽中返回 `true`。
++	 */
+ 	isActionPlaying(name) {
+ 		return this.actions.isPlaying(name);
+ 	}
+ 
++	/**
++	 * 按顺序播放一组开场动画片段。
++	 * @param {string[]} ids - `animations.clips` 中的片段 ID 数组。
++	 * @returns {number} 首个片段启动后剩余待播片段数。
++	 */
+ 	playIntroClips(ids) {
+ 		return this.actions.playIntro(ids);
+ 	}
+ 
++	/**
++	 * 清空人物根容器 `figureEl` 的整体 `transform` 属性。
++	 */
+ 	_resetFigure() {
+ 		this.figureEl?.setAttribute('transform', '');
+ 	}
+ 
++	/**
++	 * 暂停 `requestAnimationFrame` 主循环并定格在当前帧（保留进行中的动作状态以便 `start()` 无缝续播）。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	pause() {
+ 		this._running = false;
+ 		cancelAnimationFrame(this._rafId);
+ 		return this;
+ 	}
+ 
++	/**
++	 * 启动或从暂停处续播 `requestAnimationFrame` 渲染主循环（每帧依次驱动眨眼、视线追踪与动作引擎）。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	start() {
+ 		if (this._running) return this;
+ 		this._running = true;
+@@ -1870,6 +2728,11 @@ export class CharacterModel {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 停止渲染主循环，同时中止除常驻循环外的所有动作并重置 `figureEl` 变换（常用于日程暂离切换）。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	stop() {
+ 		this._running = false;
+ 		cancelAnimationFrame(this._rafId);
+@@ -1878,6 +2741,9 @@ export class CharacterModel {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 彻底销毁模型实例：停止主循环、解绑全部全局指针监听、清空状态表并移除所有挂载到舞台的新增 DOM 节点。
++	 */
+ 	destroy() {
+ 		this.stop();
+ 		this._pointerHost?.removeEventListener('pointerdown', this._onPointerDown);
+diff --git a/js/dialogue.js b/js/dialogue.js
+index a197ee6..91f1e01 100755
+--- a/js/dialogue.js
++++ b/js/dialogue.js
+@@ -1,3 +1,38 @@
++/**
++ * @file js/dialogue.js
++ *
++ * 【文件用途】
++ * 实现「纸偶 / SOPP」的角色对话气泡与台词决策引擎（`Dialogue`）。
++ * 负责读取 `persona.json` 及动态注入的日程/节日台词包（Line Packs），完成触发器寻址、多池合并抽签、
++ * 模板变量渲染、逐段表情决策、分段播报状态机、打字机逐字输出以及 BBCode 富文本交互控制。
++ *
++ * 【核心功能】
++ * 1. 多源台词池合并（`setLinePacks` / `_selectLine`）：按优先级整合日程台词包、特殊日期台词包与角色基础台词库，
++ *    支持 `override`（覆写）、`append`（追加）、`prepend`/`mix`（前置混排）策略与按上下文 `indexBy` 分桶检索。
++ * 2. 多种台词抽签顺序（`setLineOrder` / `_pickIndex`）：支持 `sequence`（循环顺序）、`random`（纯随机）与
++ *    `shuffle`（洗牌袋，抽空重洗并尽量避免首尾连抽同一条），支持按台词池路径单独配置。
++ * 3. 台词解析与逐段表情决策（`resolve` / `resolveEntry`）：统一解析纯字符串、对象台词、分段数组及沉默段（`null`/空白），
++ *    支持单值/数组 `holdSeconds`（兼容别名 `seconds`/`durations`；负数表示永久停留等待外部推进）、`--random` / `--cycle` 及对象级部件覆写。
++ * 4. 气泡 UI 与播报控制（`perform` / `say` / `sayInstant` / `moveSegment` / `nextSegment` / `prevSegment` / `hide` / `show` / `close`）：
++ *    自动向 `host` 挂载 `.sopp_dialogue_bubble` DOM，支持打字机逐字显示、`{var}` 嵌套路径变量插值及 BBCode 内置动作按钮事件委托。
++ *
++ * 【运行方法】
++ * 本文件依赖 `./sopp_bbcode.js` 与浏览器 DOM，通常由 `js/app.js` 实例化并挂载到 `#sopp_app`：
++ * ```js
++ * import { Dialogue } from './dialogue.js';
++ * const dlg = new Dialogue({ host: document.getElementById('sopp_app'), persona, expressions, enableBbcode: true });
++ * const decision = dlg.resolve('tap:head', { region: 'head', expression: 'normal' });
++ * if (decision) dlg.perform(decision, { region: 'head' });
++ * ```
++ *
++ * 【注意事项】
++ * - 构造函数要求 `host` 与 `persona.lines`、`persona.triggers` 必须齐全，否则直接抛错。
++ * - 当 `enableBbcode === true` 且台词命中 BBCode 标签时，气泡直接通过 `renderBBCodeDom` 整段渲染到 `.sopp_dialogue_text`，不会执行打字机效果。
++ * - `holdSeconds` 为 `0` 时按默认 `holdMs` 处理；为负数（如 `-1`）时不启动自动隐藏计时器，需通过内置 `[next]`/`[close]` 按钮或外部调用 `sopp_dialogue_next()`/`sopp_dialogue_close()` 推进。
++ * - 纯字符串台词在 `_normalizeLine` 中会将 `hasEmotion` 置为 `true` 且 `emotion: null`，因此不会继承外层台词包的兜底 `pack.emotion`；只有对象型台词省略 `emotion` 字段时才会回退读取外层台词包表情。
++ * - `hide()` 仅隐藏气泡并清除打字/停留/淡出定时器（不会清除段间 `gapMs` 的 `_seqTimer`）；若需彻底中止当前对话序列与释放长交互锁，请调用 `close()`。
++ */
++
+ import { renderBBCodeDom, hasBBCode } from './sopp_bbcode.js';
+ //-- 关于为什么专门搞一个BBCode出来：
+ //--     有下游开发者有格式变化之需求，比如加粗等；
+@@ -9,15 +44,36 @@ import { renderBBCodeDom, hasBBCode } from './sopp_bbcode.js';
+ //--     然后，这个文件只负责调度对话相关模块哈，BBCode 解析由 sopp_bbcode.js 负责。
+ //-- 201207
+ 
++/** 校验气泡主题色（`persona.bubble.accent`）合法性的 3~8 位十六进制颜色正则。 */
+ const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+ 
++/** 支持的台词抽取顺序枚举集合。 */
+ const LINE_ORDERS = new Set(['sequence', 'random', 'shuffle']);
++/**
++ * 校验并规范化台词抽取顺序名称。
++ *
++ * @param {*} v - 待检顺序值。
++ * @returns {'sequence'|'random'|'shuffle'|null} 合法值返回原串，否则返回 `null`。
++ */
+ function normalizeLineOrder(v) {
+ 	return typeof v === 'string' && LINE_ORDERS.has(v) ? v : null;
+ }
+ 
++/**
++ * 安全检查对象自身是否包含指定属性。
++ *
++ * @param {Object | null | undefined} o - 目标对象。
++ * @param {string} k - 属性名。
++ * @returns {boolean} 拥有该自有属性返回 `true`。
++ */
+ const hasOwn = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k);
+ 
++/**
++ * 规范化台词 `content` 字段：保留有效字符串或包含至少一条非空白文本的分段数组（数组内允许混入 `null` 表示沉默段）。
++ *
++ * @param {string | Array<string | null> | null | undefined} raw - 原始 `content` 值。
++ * @returns {string | Array<string | null> | null} 规范化内容；全为空白或 `null` 时返回 `null`。
++ */
+ function normalizeContent(raw) {
+ 	if (raw == null) return null;
+ 	if (Array.isArray(raw)) {
+@@ -28,12 +84,25 @@ function normalizeContent(raw) {
+ 	return s.trim() === '' ? null : s;
+ }
+ 
++/**
++ * 将单个停留秒数配置转换为非零有限数值；`0`、空串或非数值返回 `null`（代表采用默认 `holdMs`）。
++ *
++ * @param {*} v - 原始秒数值（负数代表永久停留）。
++ * @returns {number | null} 有效秒数或 `null`。
++ */
+ function toSeconds(v) {
+ 	if (v == null || v === '') return null;
+ 	const n = Number(v);
+ 	return Number.isFinite(n) && n !== 0 ? n : null;
+ }
+ 
++/**
++ * 将单值或数组形式的停留秒数统一展开为长度为 `count` 的数组（数组输入按原样逐项转换）。
++ *
++ * @param {number | Array<number | null> | null | undefined} raw - 原始秒数或秒数数组。
++ * @param {number} [count=1] - 标量广播时的目标分段数。
++ * @returns {Array<number | null> | null} 秒数数组；未配置时返回 `null`。
++ */
+ function holdListOf(raw, count = 1) {
+ 	if (raw == null) return null;
+ 	if (Array.isArray(raw)) return raw.map(toSeconds);
+@@ -41,21 +110,50 @@ function holdListOf(raw, count = 1) {
+ 	return Array.from({ length: Math.max(1, count) }, () => one);
+ }
+ 
++/**
++ * 从台词对象中按优先级读取停留时长配置（支持 `holdSeconds` 及其别名 `seconds`、`durations`）。
++ *
++ * @param {Object | null | undefined} entry - 原始台词对象。
++ * @param {number} [count=1] - 分段数量。
++ * @returns {Array<number | null> | null} 规范化后的分段秒数列表。
++ */
+ function normalizeHolds(entry, count = 1) {
+ 	return holdListOf(
+ 		entry?.holdSeconds ?? entry?.seconds ?? entry?.durations ?? null, count
+ 	);
+ }
+ 
++/**
++ * 将秒数换算为毫秒；若为 `null`/`undefined` 则回退默认毫秒值。
++ *
++ * @param {number | null | undefined} sec - 秒数（负数保持负值表示不自动隐藏）。
++ * @param {number} defaultMs - 默认停留毫秒数。
++ * @returns {number} 停留毫秒数。
++ */
+ function holdMsOf(sec, defaultMs) {
+ 	return sec == null ? defaultMs : sec * 1000;
+ }
+ 
++/**
++ * 按点分路径（如 `'byExpression.body'`）从台词库对象中定位目标台词池节点。
++ *
++ * @param {Object} lines - 台词库根对象。
++ * @param {string} path - 点分路径字符串。
++ * @returns {*} 定位到的节点值（数组、子桶对象或 `undefined`）。
++ */
+ function poolNode(lines, path) {
+ 	return String(path || '').split('.')
+ 		.reduce((obj, key) => (obj == null ? undefined : obj[key]), lines);
+ }
+ 
++/**
++ * 从台词池节点中收集全部合法台词条目：
++ * 若节点是数组直接过滤；若节点是对象且 `subKey` 命中子数组则只取该子桶，否则聚合全部子值。
++ *
++ * @param {*} node - `poolNode` 定位到的台词池节点。
++ * @param {string} [subKey] - 由 `trigger.indexBy` 推导的子桶键名。
++ * @returns {Array<string | Object>} 可供抽取的合法台词条目列表。
++ */
+ function nodeEntries(node, subKey) {
+ 	if (Array.isArray(node)) return node.filter(isLine);
+ 	if (!node || typeof node !== 'object') return [];
+@@ -68,13 +166,38 @@ function nodeEntries(node, subKey) {
+ 	return out;
+ }
+ 
++/**
++ * 判断单个条目是否为合法台词（字符串，或包含 `content` / `emotion` 至少其一的普通对象）。
++ *
++ * @param {*} e - 待检条目。
++ * @returns {boolean} 合法返回 `true`。
++ */
+ function isLine(e) {
+ 	if (typeof e === 'string') return true;
+ 	return !!e && typeof e === 'object' && !Array.isArray(e)
+ 		&& (hasOwn(e, 'content') || hasOwn(e, 'emotion'));
+ }
+ 
++/**
++ * 角色对话气泡与台词编排引擎。
++ */
+ export class Dialogue {
++	/**
++	 * 初始化对话引擎并在 `host` 容器中创建气泡 DOM 节点。
++	 *
++	 * @param {Object} opts - 初始化配置。
++	 * @param {HTMLElement} opts.host - 气泡挂载的父级容器元素（通常为 `#sopp_app`）。
++	 * @param {Object} opts.persona - `persona.json` 角色人设与台词定义对象（须含 `lines` 与 `triggers`）。
++	 * @param {number} [opts.charMs] - 打字机每字间隔毫秒数（`<= 0` 关闭打字机；缺省读 `persona.bubble.charMs ?? 42`）。
++	 * @param {number} [opts.holdMs] - 播报完毕后默认停留毫秒数（缺省读 `persona.bubble.holdMs ?? 2600`）。
++	 * @param {number} [opts.gapMs=120] - 多段台词连续自动播放时的段间停顿毫秒数。
++	 * @param {string[]} [opts.expressions=[]] - 当前角色全部可用表情名列表，用于 `--random` 与 `--cycle` 全局抽选。
++	 * @param {boolean} [opts.enableBbcode=false] - 是否启用 BBCode 白名单解析。
++	 * @param {Record<string, { text?: string, path?: string }>} [opts.buttons={}] - 内置 BBCode 动作按钮文案/图片覆盖表。
++	 * @param {'sequence'|'random'|'shuffle'} [opts.lineOrder='sequence'] - 默认台词池抽签顺序。
++	 * @param {Record<string, 'sequence'|'random'|'shuffle'>} [opts.lineOrderByPool={}] - 按台词池路径指定的独立抽签顺序覆盖表。
++	 * @throws {Error} 缺少 `host` 或 `persona.lines` / `persona.triggers` 时抛出异常。
++	 */
+ 	constructor({ host, persona, charMs, holdMs, gapMs, expressions,
+ 								enableBbcode = false, buttons = {},
+ 								lineOrder = 'sequence', lineOrderByPool = {} }) {
+@@ -124,6 +247,11 @@ export class Dialogue {
+ 		this.bubble = this._createBubble();
+ 	}
+ 
++	/**
++	 * 汇总角色基础模板变量表（融合 `name`、`id`、`persona.profile` 与 `persona.variables`，数组项以顿号拼接）。
++	 *
++	 * @returns {Record<string, string>} 扁平化后的变量字典。
++	 */
+ 	_buildVars() {
+ 		const raw = {
+ 			name: this.persona.name || '',
+@@ -138,6 +266,11 @@ export class Dialogue {
+ 		return vars;
+ 	}
+ 
++	/**
++	 * 构建对话气泡 DOM 结构（含名牌、气泡尖角、BBCode 富文本容器、纯文本节点）并绑定内置动作按钮点击委托。
++	 *
++	 * @returns {HTMLDivElement} 创建并挂载到 `this.host` 下的气泡根元素。
++	 */
+ 	_createBubble() {
+ 		const el = document.createElement('div');
+ 		el.className = 'sopp_dialogue_bubble';
+@@ -181,6 +314,11 @@ export class Dialogue {
+ 		return el;
+ 	}
+ 
++	/**
++	 * 执行 BBCode 内置动作按钮（`data-sopp-action`）对应的气泡控制命令。
++	 *
++	 * @param {'next'|'prev'|'close'|'hide'|string} name - 动作指令名。
++	 */
+ 	_runAction(name) {
+ 		switch (name) {
+ 			case 'next': this.nextSegment(); break;
+@@ -191,8 +329,27 @@ export class Dialogue {
+ 		}
+ 	}
+ 
++	/**
++	 * 动态启用或禁用 BBCode 解析。
++	 *
++	 * @param {boolean} on - 是否开启。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setBbcode(on) { this.enableBbcode = !!on; return this; }
++	/**
++	 * 更新 BBCode 内置动作按钮配置表。
++	 *
++	 * @param {Record<string, { text?: string, path?: string }>} buttons - 按钮配置对象。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setButtons(buttons) { this.buttons = buttons || {}; return this; }
++	/**
++	 * 设置全局及按台词池区分的台词抽取顺序，并清空现有洗牌袋重新洗牌。
++	 *
++	 * @param {'sequence'|'random'|'shuffle'} [order] - 全局默认顺序（非法值回退 `'sequence'`）。
++	 * @param {Record<string, 'sequence'|'random'|'shuffle'>} [byPool] - 按池路径指定的顺序覆盖映射。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setLineOrder(order, byPool) {
+ 		if (order !== undefined) {
+ 			const v = normalizeLineOrder(order);
+@@ -214,6 +371,11 @@ export class Dialogue {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 获取当前台词抽取顺序配置及各洗牌袋剩余条数快照。
++	 *
++	 * @returns {{ lineOrder: string, byPool: Record<string, string>, bags: Array<{ key: string, left: number }> }} 抽取顺序状态。
++	 */
+ 	getLineOrder() {
+ 		return {
+ 			lineOrder: this.lineOrder,
+@@ -222,6 +384,13 @@ export class Dialogue {
+ 		};
+ 	}
+ 
++	/**
++	 * 在当前多段对话序列中按相对步长跳转（正数前进、负数回退）。
++	 * 若目标索引超出末尾，则关闭气泡并返回 `false`；若小于 `0` 则钳制回第 0 段并重播该段。
++	 *
++	 * @param {number} [step=1] - 整数步长。
++	 * @returns {boolean} 成功跳转到目标分段返回 `true`，无效步长或结束关闭时返回 `false`。
++	 */
+ 	moveSegment(step = 1) {
+ 		if (!Number.isInteger(step)) return false;
+ 		const st = this._seqState;
+@@ -233,16 +402,34 @@ export class Dialogue {
+ 		return this._renderSegment(i);
+ 	}
+ 
++	/**
++	 * 向前推进指定步数（默认 1 段）。
++	 *
++	 * @param {number} [step=1] - 非负整数步长。
++	 * @returns {boolean} 跳转成功返回 `true`。
++	 */
+ 	nextSegment(step = 1) {
+ 		if (!Number.isInteger(step) || step < 0) return false;
+ 		return this.moveSegment(step);
+ 	}
+ 
++	/**
++	 * 向后回退指定步数（默认 1 段）。
++	 *
++	 * @param {number} [step=1] - 非负整数步长。
++	 * @returns {boolean} 跳转成功返回 `true`。
++	 */
+ 	prevSegment(step = 1) {
+ 		if (!Number.isInteger(step) || step < 0) return false;
+ 		return this.moveSegment(-step);
+ 	}
+ 
++	/**
++	 * 彻底关闭对话气泡：中止序列、清除全部定时器、清空内容 DOM、触发淡出并回调 `onSequenceEnd`。
++	 *
++	 * @param {boolean} [status=true] - 返回给调用方的状态值（`moveSegment` 越界收尾时传 `false`）。
++	 * @returns {boolean} 原样返回 `status`。
++	 */
+ 	close(status=true) {
+ 		this._cancelSequence();
+ 		this._clearTimers();
+@@ -258,6 +445,12 @@ export class Dialogue {
+ 		return status;
+ 	}
+ 
++	/**
++	 * 将此前通过 `hide()` 隐藏的气泡重新显示出来，并重新开始自动隐藏倒计时。
++	 * 若气泡已被 `close()` 关闭则返回 `false`。
++	 *
++	 * @returns {boolean} 成功恢复显示返回 `true`，已关闭返回 `false`。
++	 */
+ 	show() {
+ 		if (this._closed) return false;
+ 		this._hidden = false;
+@@ -269,12 +462,18 @@ export class Dialogue {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 清除当前分段的段间延迟器（`_seqTimer`）以及打字/停留/淡出定时器。
++	 */
+ 	_clearSegmentTimers() {
+ 		clearTimeout(this._seqTimer);
+ 		this._seqTimer = 0;
+ 		this._clearTimers();
+ 	}
+ 
++	/**
++	 * 按 `_currentHoldMs` 安排自动结束当前发言的定时器；若为负数则不设置定时器（需外部或按钮推进）。
++	 */
+ 	_scheduleHide() {
+ 		clearTimeout(this._hideTimer);
+ 		this._hideTimer = 0;
+@@ -287,6 +486,13 @@ export class Dialogue {
+ 		}, this._currentHoldMs);
+ 	}
+ 
++	/**
++	 * 渲染多段对话序列中的第 `i` 段：触发 `onSegment` 回调（用于逐段切换表情并刷新上下文变量），
++	 * 然后分流到沉默段（`_speakSilence`）或正常发言（`_speak`）。
++	 *
++	 * @param {number} i - 目标分段索引。
++	 * @returns {boolean} 渲染启动成功返回 `true`。
++	 */
+ 	_renderSegment(i) {
+ 		const st = this._seqState;
+ 		if (!st || i < 0 || i >= st.items.length) return false;
+@@ -306,6 +512,9 @@ export class Dialogue {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 单段播报计时结束后触发：若仍有后续分段则经 `gapMs` 停顿后播放下一段，否则结束序列并调用 `onSequenceEnd`。
++	 */
+ 	_onSegmentDone() {
+ 		const st = this._seqState;
+ 		if (!st) { this.onSequenceEnd?.(); return; }
+@@ -317,6 +526,13 @@ export class Dialogue {
+ 		}
+ 	}
+ 
++	/**
++	 * 清空气泡内容区并尝试按 BBCode 富文本模式渲染；
++	 * 返回 `true` 表示已渲染完成（无需打字机），返回 `false` 表示应交由调用方按纯文本流程输出。
++	 *
++	 * @param {string} text - 已完成变量替换的文本内容。
++	 * @returns {boolean} 命中 BBCode 路径（含解析失败兜底）返回 `true`，纯文本路径返回 `false`。
++	 */
+ 	_setContent(text) {
+ 		this.richNode?.replaceChildren();
+ 		this.textNode.nodeValue = '';
+@@ -336,6 +552,13 @@ export class Dialogue {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 注入当前生效的外部扩展台词包列表（如日程台词包与 `persona.specialDays` 台词包），
++	 * 按 `priority` 降序排列并合并各包自带的模板变量（高优先级包变量覆盖低优先级包）。
++	 *
++	 * @param {Array<Object>} [packs=[]] - 台词包数组。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setLinePacks(packs = []) {
+ 		this._packs = (Array.isArray(packs) ? packs : []).map((p, i) => {
+ 			const declared = hasOwn(p, 'hasEmotion');
+@@ -370,6 +593,12 @@ export class Dialogue {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 按触发键（如 `'tap:head'`、`'intro'`）查找对应的触发器配置，优先匹配高优先级扩展台词包中的 `triggers`。
++	 *
++	 * @param {string} key - 触发事件键名。
++	 * @returns {Object | null} 触发器配置（含 `pool`、`indexBy`、`order` 等），未配置返回 `null`。
++	 */
+ 	trigger(key) {
+ 		for (const p of this._packs) {
+ 			const cfg = p.triggers?.[key];
+@@ -378,6 +607,14 @@ export class Dialogue {
+ 		return this.persona.triggers?.[key] || null;
+ 	}
+ 
++	/**
++	 * 对字符串或字符串数组执行 `{key}` / `{nested.key}` 模板插值；
++	 * 变量查找优先级：`context` > 扩展台词包 `_packVars` > 角色基础 `vars`，未命中则原样保留占位符。
++	 *
++	 * @param {string | Array<string>} text - 待插值文本或分段文本数组。
++	 * @param {Object} [context={}] - 本次动态上下文变量（如 `{ region, expression, expressionLabel }`）。
++	 * @returns {string | Array<string>} 完成插值后的结果。
++	 */
+ 	render(text, context = {}) {
+ 		if (Array.isArray(text)) return text.map((t) => this.render(t ?? '', context));
+ 		const vars = { ...this.vars, ...this._packVars, ...context };
+@@ -387,6 +624,13 @@ export class Dialogue {
+ 		});
+ 	}
+ 
++	/**
++	 * 解析某次抽签应采用的顺序策略：触发器 `cfg.order` > 池级 `lineOrderByPool[path]` > 全局 `lineOrder` > `'sequence'`。
++	 *
++	 * @param {string} path - 台词池路径。
++	 * @param {Object} [cfg] - 触发器配置对象。
++	 * @returns {'sequence'|'random'|'shuffle'} 最终生效的抽签策略。
++	 */
+ 	_orderOf(path, cfg) {
+ 		return normalizeLineOrder(cfg?.order)
+ 			|| this.lineOrderByPool?.[path]
+@@ -394,6 +638,15 @@ export class Dialogue {
+ 			|| 'sequence';
+ 	}
+ 
++	/**
++	 * 根据抽签模式从长度为 `count` 的候选列表中选取索引；`shuffle` 模式维护 Fisher-Yates 洗牌袋并规避跨轮相邻重复。
++	 *
++	 * @param {'sequence'|'random'|'shuffle'} order - 抽签策略。
++	 * @param {string} cursorKey - 池与子桶唯一游标键。
++	 * @param {number} count - 候选条目总数。
++	 * @param {number} i - 该游标累计访问次数。
++	 * @returns {number} 选中的下标（`0..count-1`）。
++	 */
+ 	_pickIndex(order, cursorKey, count, i) {
+ 		if (order === 'random') return Math.floor(Math.random() * count);
+ 		if (order !== 'shuffle') return i % count;
+@@ -413,6 +666,13 @@ export class Dialogue {
+ 		return picked;
+ 	}
+ 
++	/**
++	 * 根据触发器配置整合扩展台词包与角色主台词库中的候选条目，并按策略抽取一条台词。
++	 *
++	 * @param {Object} cfg - 触发器配置（`pool`、`indexBy`、`order`）。
++	 * @param {Object} context - 动态上下文（供 `indexBy` 读取子桶键）。
++	 * @returns {{ entry: string | Object, poolPath: string, subKey: string, index: number, cursorKey: string, packId: string | null } | null} 选中结果，候选池为空时返回 `null`。
++	 */
+ 	_selectLine(cfg, context) {
+ 		const path = cfg.pool || '';
+ 		const subKey = cfg.indexBy && context[cfg.indexBy] != null
+@@ -450,6 +710,12 @@ export class Dialogue {
+ 		};
+ 	}
+ 
++	/**
++	 * 将原始台词条目（纯字符串或对象）规整为统一内部描述结构。
++	 *
++	 * @param {string | Object} entry - 原始台词条目。
++	 * @returns {{ content: string | Array<string | null> | null, holdSeconds: Array<number | null> | null, hasEmotion: boolean, emotion: *, emotionBySegment: Array<*> | null, mode: 'cycle'|'random' } | null} 规整后的台词结构；非法条目返回 `null`。
++	 */
+ 	_normalizeLine(entry) {
+ 		if (typeof entry === 'string') {
+ 			return { content: entry.trim() === '' ? null : entry,
+@@ -471,6 +737,12 @@ export class Dialogue {
+ 		};
+ 	}
+ 
++	/**
++	 * 按全局表情表顺序获取当前表情之后的下一个表情名（循环回绕）。
++	 *
++	 * @param {string} [current] - 当前表情名。
++	 * @returns {string | null} 下一个表情名。
++	 */
+ 	_cycleGlobal(current) {
+ 		const pool = this.expressions.filter((n) => n !== '--random');
+ 		if (!pool.length) return current || null;
+@@ -478,6 +750,12 @@ export class Dialogue {
+ 		return pool[(i + 1 + pool.length) % pool.length];
+ 	}
+ 
++	/**
++	 * 从全局表情表中随机挑选一个表情（候选数 > 1 时尽量避开当前表情）。
++	 *
++	 * @param {string} [current] - 当前表情名。
++	 * @returns {string | null} 随机选中的表情名。
++	 */
+ 	_randomGlobal(current) {
+ 		const pool = this.expressions.filter((n) => n !== '--random');
+ 		if (!pool.length) return null;
+@@ -486,6 +764,15 @@ export class Dialogue {
+ 		return list[Math.floor(Math.random() * list.length)];
+ 	}
+ 
++	/**
++	 * 从表情声明（单值、候选数组、对象覆盖或特殊关键字 `'--cycle'`/`'--random'`）中决出本次最终要应用的表情值。
++	 *
++	 * @param {*} spec - 表情规格定义。
++	 * @param {'cycle'|'random'} mode - 多候选数组时的选取模式。
++	 * @param {string} cursorKey - `cycle` 模式游标键。
++	 * @param {Object} context - 当前上下文（读取 `context.expression`）。
++	 * @returns {string | Object | null} 决出的表情名、部件覆盖对象或 `null`。
++	 */
+ 	_pickEmotion(spec, mode, cursorKey, context) {
+ 		if (spec === null || spec === undefined) return null;
+ 		const list = Array.isArray(spec) ? spec : [spec];
+@@ -507,6 +794,14 @@ export class Dialogue {
+ 		return chosen == null ? null : chosen;
+ 	}
+ 
++	/**
++	 * 为“分段内容 + 分段表情数组”型台词逐段决出每段对应的表情值（每段可独立嵌入随机/轮播池或 `null`）。
++	 *
++	 * @param {Object} line - `_normalizeLine` 返回的规范化台词。
++	 * @param {Object} sel - 抽签定位元信息。
++	 * @param {Object} context - 当前上下文。
++	 * @returns {Array<string | Object | null> | null} 长度与 `line.content` 一致的逐段表情数组；非逐段表情配置时返回 `null`。
++	 */
+ 	_decideEmotions(line, sel, context) {
+ 		if (!line.emotionBySegment) return null;
+ 		const base = `${sel.poolPath}|${sel.subKey}|line:${sel.index}|emotion`;
+@@ -523,6 +818,14 @@ export class Dialogue {
+ 		return out;
+ 	}
+ 
++	/**
++	 * 决出整句台词的表情：优先使用台词自身 `emotion`，若台词未声明则顺次查找高优先级扩展台词包的兜底 `emotion`。
++	 *
++	 * @param {Object} line - 规范化台词。
++	 * @param {Object} sel - 抽签定位元信息。
++	 * @param {Object} context - 当前上下文。
++	 * @returns {{ value: string | Object | null, source?: string }} 决策结果及来源标识。
++	 */
+ 	_decideEmotion(line, sel, context) {
+ 		const key = `${sel.poolPath}|${sel.subKey}|line:${sel.index}|emotion`;
+ 		if (line.hasEmotion) {
+@@ -541,6 +844,13 @@ export class Dialogue {
+ 		return { value: null }; //-- 不指定表情就不改。至于之前是什么表情，请下游开发者考量。
+ 	}
+ 
++	/**
++	 * 完整解析一次触发事件：查找触发器 → 抽取台词 → 决策单段或逐段表情，返回可直接交由 `perform()` 执行的决策对象。
++	 *
++	 * @param {string} key - 触发键（如 `'tap:head'`、`'intro'`）。
++	 * @param {Object} [context={}] - 动态上下文变量。
++	 * @returns {Object | null} 台词与表情决策对象；无触发器或台词池为空时返回 `null`。
++	 */
+ 	resolve(key, context = {}) {
+ 		const cfg = this.trigger(key);
+ 		if (!cfg) return null;
+@@ -567,6 +877,14 @@ export class Dialogue {
+ 		};
+ 	}
+ 
++	/**
++	 * 不经过触发器与台词池，直接将外部传入的单条台词条目解析为标准决策对象。
++	 * 供 `sopp_say` / `sopp_applyContent`、动作 `onStart`/`onStop.lines` 及控制台预览调用。
++	 *
++	 * @param {string | Object} entry - 原始台词字符串或台词对象。
++	 * @param {Object} [context={}] - 动态上下文变量。
++	 * @returns {Object | null} 标准决策对象；条目非法时返回 `null`。
++	 */
+ 	resolveEntry(entry, context = {}) {
+ 		const line = this._normalizeLine(entry);
+ 		if (!line) return null;
+@@ -591,6 +909,14 @@ export class Dialogue {
+ 		};
+ 	}
+ 
++	/**
++	 * 执行 `resolve()` 或 `resolveEntry()` 产出的决策：若内容为空则隐藏气泡，否则调用 `say()` 播放台词。
++	 *
++	 * @param {Object | null} decision - 台词决策对象。
++	 * @param {Object} [context={}] - 动态模板变量上下文。
++	 * @param {{ onSegment?: (index: number, ctx: Object) => Object }} [opts={}] - 分段回调选项（由 `app.js` 用于逐段切换角色表情）。
++	 * @returns {string | string[] | null} 渲染后的发言文本或 `null`。
++	 */
+ 	perform(decision, context = {}, opts = {}) {
+ 		if (!decision) return null;
+ 		if (decision.content == null) {
+@@ -604,6 +930,14 @@ export class Dialogue {
+ 		});
+ 	}
+ 
++	/**
++	 * 立即打断当前对话并播报新文本（支持单段字符串与多段数组）。
++	 * 当传入数组且提供 `onSegment` 回调时，延迟至各段真正渲染前再进行模板插值（保证每段能读到最新的表情变量）。
++	 *
++	 * @param {string | Array<string | null>} text - 待播报的文本或分段数组。
++	 * @param {{ context?: Object, holdSeconds?: number | Array<number | null> | null, onSegment?: Function | null }} [opts={}] - 播报选项。
++	 * @returns {string | string[]} 渲染后的文本预览。
++	 */
+ 	say(text, opts = {}) {
+ 		this._cancelSequence();
+ 		const count = Array.isArray(text) ? text.length : 1;
+@@ -615,6 +949,14 @@ export class Dialogue {
+ 		return this._speak(rendered, { holdMs: holdMsOf(holds?.[0] ?? null, this.holdMs) });
+ 	}
+ 
++	/**
++	 * 启动带逐段回调（`onSegment`）的多段对话播放序列，各段在轮到自己时动态执行变量插值。
++	 *
++	 * @param {Array<string | null>} segments - 原始分段数组（`null`/空白项视为沉默段）。
++	 * @param {Array<number | null> | null} holds - 各段停留秒数数组。
++	 * @param {Object} opts - 包含 `context` 与 `onSegment` 的选项对象。
++	 * @returns {string[] | string} 预渲染后的各段文本数组（空序列时返回空串）。
++	 */
+ 	_speakSequenceSegmented(segments, holds, opts) {
+ 		const items = segments.map((raw, index) => {
+ 			const silent = raw == null || String(raw).trim() === '';
+@@ -633,6 +975,13 @@ export class Dialogue {
+ 		return preview;
+ 	}
+ 
++	/**
++	 * 启动无逐段回调的预渲染多段对话播放序列。
++	 *
++	 * @param {Array<string | null>} segments - 已完成插值的分段文本数组。
++	 * @param {Array<number | null> | null} holds - 各段停留秒数数组。
++	 * @returns {string[] | string} 各段文本数组（空序列时返回空串）。
++	 */
+ 	_speakSequence(segments, holds) {
+ 		const items = segments.map((text, index) => {
+ 			const silent = text == null || String(text).trim() === '';
+@@ -651,6 +1000,12 @@ export class Dialogue {
+ 		return items.map((it) => it.raw);
+ 	}
+ 
++	/**
++	 * 执行沉默分段：清空并淡出气泡，等待 `opts.holdMs` 毫秒后通过 `opts.onDone` 推进后续分段。
++	 *
++	 * @param {{ holdMs?: number, onDone?: Function | null }} [opts={}] - 沉默时长与完成回调。
++	 * @returns {string} 固定返回空字符串。
++	 */
+ 	//-- 处理沉默。
+ 	_speakSilence(opts = {}) {
+ 		this._clearTimers();
+@@ -667,6 +1022,13 @@ export class Dialogue {
+ 		return '';
+ 	}
+ 
++	/**
++	 * 显示单段台词：若命中 BBCode 或 `charMs <= 0` 则整段立即显示，否则按 `charMs` 间隔逐字打出，播完后开始停留倒计时。
++	 *
++	 * @param {string} text - 待显示的最终文本。
++	 * @param {{ holdMs?: number, onDone?: Function | null }} [opts={}] - 停留时长与播完回调。
++	 * @returns {string} 传入的文本。
++	 */
+ 	_speak(text, opts = {}) {
+ 		this._clearTimers();
+ 		this._currentHoldMs = Number.isFinite(opts.holdMs) ? opts.holdMs : this.holdMs;
+@@ -698,6 +1060,13 @@ export class Dialogue {
+ 		return text;
+ 	}
+ 
++	/**
++	 * 跳过打字机动画立即整段显示文本（数组会被 `\n` 拼接为单段），并取消进行中的多段序列。
++	 *
++	 * @param {string | string[]} text - 待立即显示的文本（仅替换基础与台词包变量，不传动态上下文）。
++	 * @param {number} [holdMs=this.holdMs] - 停留毫秒数（负数表示常驻不自动隐藏）。
++	 * @returns {string} 实际渲染出的字符串内容。
++	 */
+ 	sayInstant(text, holdMs = this.holdMs) {
+ 		this._cancelSequence();
+ 		this._clearTimers();
+@@ -715,6 +1084,9 @@ export class Dialogue {
+ 		return content;
+ 	}
+ 
++	/**
++	 * 若当前正在执行逐字打字机输出，则立即补全整段文字并停止打字定时器（注意：不会自动调用 `_scheduleHide`）。
++	 */
+ 	skipTyping() {
+ 		if (!this._typeTimer) return;
+ 		clearTimeout(this._typeTimer);
+@@ -722,12 +1094,18 @@ export class Dialogue {
+ 		this.textNode.nodeValue = this._lastText;
+ 	}
+ 
++	/**
++	 * 将气泡切换为可见状态并添加 `.sopp_dialogue_visible` 过渡类。
++	 */
+ 	_show() {
+ 		this._visible = true;
+ 		this.bubble.classList.add('sopp_dialogue_visible');
+ 		this.bubble.style.visibility = 'visible';
+ 	}
+ 
++	/**
++	 * 移除 `.sopp_dialogue_visible` 触发淡出过渡，并在 230ms 后将 `visibility` 置为 `hidden`。
++	 */
+ 	_finishSpeech() {
+ 		this._visible = false;
+ 		this.bubble.classList.remove('sopp_dialogue_visible');
+@@ -737,6 +1115,11 @@ export class Dialogue {
+ 		}, 230);
+ 	}
+ 
++	/**
++	 * 暂时隐藏对话气泡并清除打字/停留/淡出定时器，保留已有 DOM 内容与 `_seqState` 以便后续 `show()` 恢复。
++	 *
++	 * @returns {boolean} 恒返回 `true`。
++	 */
+ 	//-- 只隐藏，不清除内容。保留全部内容、冻结计时器、不推进序列；show() 恢复并重启计时。
+ 	hide() {
+ 		this._clearTimers();
+@@ -747,6 +1130,9 @@ export class Dialogue {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 清除段间定时器、递增播放令牌并置空 `_seqState`，终止当前多段播放序列。
++	 */
+ 	_cancelSequence() {
+ 		clearTimeout(this._seqTimer);
+ 		this._seqTimer = 0;
+@@ -754,6 +1140,9 @@ export class Dialogue {
+ 		this._seqState = null;
+ 	}
+ 
++	/**
++	 * 清理打字机、停留隐藏与淡出三个内部定时器。
++	 */
+ 	_clearTimers() {
+ 		clearTimeout(this._typeTimer);
+ 		clearTimeout(this._hideTimer);
+@@ -763,6 +1152,9 @@ export class Dialogue {
+ 		this._fadeTimer = 0;
+ 	}
+ 
++	/**
++	 * 销毁对话引擎：中止序列与计时器、解绑 DOM 事件并从页面移除气泡元素。
++	 */
+ 	destroy() {
+ 		this._cancelSequence();
+ 		this._clearTimers();
+diff --git a/js/schedule.js b/js/schedule.js
+index ae689fe..e033ed3 100755
+--- a/js/schedule.js
++++ b/js/schedule.js
+@@ -1,5 +1,54 @@
++/**
++ * @file js/schedule.js
++ *
++ * 【文件用途】
++ * 实现「纸偶 / SOPP」的时间表与日程调度系统，包含两部分：
++ * 1. `Schedule`：按 IANA 时区解析并匹配角色的定时规则（日期、月份、星期、时段、跨午夜窗口），
++ *    驱动角色“暂离/替身状态”切换与“限时/节日台词包”下发，并支持点击召唤回来。
++ * 2. `ScheduleOverlay`：角色暂离时负责渲染替身画面、文案、提示语并派发点击召唤事件的遮罩层控制器。
++ * 同时导出通用时间/日期匹配工具函数（`nowParts`、`matchesWhen`、`forcedPartsFromQuery` 等），
++ * 供 `js/app.js` 复用匹配 `persona.json` 的 `specialDays` 及支持 `sopp_nowis()` 调试。
++ *
++ * 【核心功能】
++ * 1. 多维时间条件匹配（`normalizeWhen` / `checkWhen` / `matchesWhen`）：
++ *    支持 `date`（`MM-DD` / `YYYY-MM-DD`）、`dates[]`、`fromDate`~`toDate`（支持跨年区间）、`months[]`、
++ *    `days[]`（0=周日…6=周六）、`from`~`to`（支持跨午夜，如 `23:00`~`07:00`）与 `at`+`durationMin`；无时间字段默认全天。
++ * 2. 三重实时驱动机制：自动计算距离下一条规则边界的精准 `setTimeout` + 兜底轮询 `setInterval(pollMs)` +
++ *    `document` 的 `visibilitychange` 切回前台即时重评；状态签名未变时防抖不重复派发 `change`。
++ * 3. 点击召唤状态机（`requestSummon` / `resume`）：支持 `ignore`、`summon`（常驻召回直至 `resume()`）
++ *    和 `summon_and_back`（限时召回指定秒数后自动回到替身遮罩）。
++ * 4. 虚拟时间覆写（`setForced` / `setForcedTime` / `clearForcedTime`）：暂停真实定时器并按指定时间即时重算。
++ *
++ * 【运行方法】
++ * `Schedule` 的时间计算函数不强依赖 DOM（仅 `start()`/`stop()` 可选挂接 `document.visibilitychange`），
++ * `ScheduleOverlay` 依赖宿主页面提供 `<div id="sopp_schedule_overlay" hidden></div>` 容器。
++ * 运行时由 `js/app.js` 读取 `schedule.json` 后实例化并监听 `'change'` 与 `'summon'` 事件：
++ * ```js
++ * import { Schedule, ScheduleOverlay } from './schedule.js';
++ * const schedule = new Schedule({ spec: scheduleJson, pollMs: 60000 });
++ * schedule.on('change', ({ active, action, rule, packs }) => { ... }).start();
++ * ```
++ *
++ * 【注意事项】
++ * - 跨午夜时段（`from >= to`，例如 `23:00` 至 `07:00`）命中凌晨部分时，星期条件 `days` 会自动检查**前一天**的星期，
++ *   避免周五夜班在周六凌晨失效。
++ * - `getActive()` 仅返回首条命中且包含 `action` 字段的规则（用于触发替身遮罩）；
++ *   而 `getLinePacks()` 会收集**所有**命中且包含 `dialogue` 字段的规则（即使已被召唤或该规则没有 `action`）。
++ * - 若指定的 IANA 时区名称不被当前浏览器 `Intl.DateTimeFormat` 支持，会自动回退到本地系统时间。
++ * - `ScheduleOverlay.show()` 中图片（`action.art`）直接挂在遮罩容器根节点下，而文字与提示包裹在 `.sopp_schedule_card` 内。
++ */
++
++/** 英文三字母星期简写到 `Date.prototype.getDay()` 编号（0=周日…6=周六）的映射表。 */
+ const WEEKDAY = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+ 
++/**
++ * 将 `Date` 按指定 IANA 时区拆解为 SOPP 内部统一的时间片段对象。
++ * 若浏览器不支持该时区，则回退为本地时区（`partsFromLocalDate`）。
++ *
++ * @param {Date} date - 目标日期对象。
++ * @param {string} timeZone - IANA 时区名（如 `'Asia/Shanghai'`）。
++ * @returns {{ weekday: number, minute: number, year: number, month: number, day: number, dateKey: string, monthDay: string }} 时间片段对象。
++ */
+ function zoneParts(date, timeZone) {
+ 	let parts;
+ 	try {
+@@ -23,6 +72,13 @@ function zoneParts(date, timeZone) {
+ 	};
+ }
+ 
++/**
++ * 将 `"HH:MM"` 时间字符串解析为当日零点起的分钟数（`0..1439`）。
++ *
++ * @param {string} s - 24 小时制时间字符串（如 `'07:30'`、`'23:00'`）。
++ * @returns {number} 当日分钟数。
++ * @throws {Error} 格式不合法或小时/分钟越界时抛出异常。
++ */
+ function hhmm(s) {
+ 	const m = String(s).match(/^(\d{1,2}):(\d{2})$/);
+ 	if (!m) throw new Error(`时间格式应为 "HH:MM"，实际为 ${s}`);
+@@ -31,6 +87,12 @@ function hhmm(s) {
+ 	return h * 60 + mi;
+ }
+ 
++/**
++ * 使用运行环境本地时区提取 `Date` 的时间片段对象。
++ *
++ * @param {Date} date - 目标日期对象。
++ * @returns {{ weekday: number, minute: number, year: number, month: number, day: number, dateKey: string, monthDay: string }} 本地时间片段。
++ */
+ function partsFromLocalDate(date) {
+ 	const pad = (n) => String(n).padStart(2, '0');
+ 	const year = date.getFullYear(), month = date.getMonth() + 1, day = date.getDate();
+@@ -43,6 +105,13 @@ function partsFromLocalDate(date) {
+ 	};
+ }
+ 
++/**
++ * 解析 `"MM-DD"` 或 `"YYYY-MM-DD"`（亦兼容斜杠分隔）日期字符串。
++ *
++ * @param {string} s - 日期规范字符串。
++ * @returns {{ kind: 'dateKey'|'monthDay', key: string, order: number }} 规范化键与月日序数（`month * 100 + day`）。
++ * @throws {Error} 格式不匹配或月/日范围非法时抛出异常。
++ */
+ function parseDateSpec(s) {
+ 	const raw = String(s).trim().replace(/\//g, '-');
+ 	const bad = () => { throw new Error(`日期格式应为 "MM-DD" 或 "YYYY-MM-DD"（或月日越界），实际为 ${s}`); };
+@@ -64,17 +133,38 @@ function parseDateSpec(s) {
+ 	bad();
+ }
+ 
++/**
++ * 判断时间片段 `p` 是否命中单条日期条件（精确年月日或每年固定月日）。
++ *
++ * @param {string} spec - `"MM-DD"` 或 `"YYYY-MM-DD"` 字符串。
++ * @param {{ dateKey: string, monthDay: string }} p - 当前时间片段。
++ * @returns {boolean} 命中返回 `true`。
++ */
+ function matchDateSpec(spec, p) {
+ 	const d = parseDateSpec(spec);
+ 	return p[d.kind] === d.key;
+ }
+ 
++/**
++ * 判断时间片段 `p` 的月日是否落在闭区间 `[from, to]` 内；当 `from > to` 时自动按跨年区间判定。
++ *
++ * @param {string} from - 起始日期字符串。
++ * @param {string} to - 结束日期字符串。
++ * @param {{ month: number, day: number }} p - 当前时间片段。
++ * @returns {boolean} 命中区间返回 `true`。
++ */
+ function matchDateRange(from, to, p) {
+ 	const a = parseDateSpec(from).order, b = parseDateSpec(to).order;
+ 	const x = p.month * 100 + p.day;
+ 	return a <= b ? (x >= a && x <= b) : (x >= a || x <= b);
+ }
+ 
++/**
++ * 由日期字符串构造用于调试覆写的虚拟时间片段（保留当前本地时钟分钟数；含年份时同步重算星期）。
++ *
++ * @param {string} text - `"MM-DD"` 或 `"YYYY-MM-DD"` 日期字符串。
++ * @returns {Object | null} 虚拟时间片段对象；输入为空时返回 `null`。
++ */
+ export function forcedDateFromString(text) {
+ 	if (!text) return null;
+ 	const spec = parseDateSpec(text);
+@@ -92,6 +182,12 @@ export function forcedDateFromString(text) {
+ 	};
+ }
+ 
++/**
++ * 根据 `{ at, date }` 查询参数构造虚拟时间片段，供 `sopp_nowis()` 与 `Schedule.setForcedTime()` 使用。
++ *
++ * @param {{ at?: string, date?: string }} [query={}] - 可选时间（`"HH:MM"`）与日期（`"MM-DD"` / `"YYYY-MM-DD"`）。
++ * @returns {Object | null} 虚拟时间片段；两者皆未提供时返回 `null`。
++ */
+ export function forcedPartsFromQuery({ at, date } = {}) {
+ 	const parts = forcedDateFromString(date) || (at ? partsFromLocalDate(new Date()) : null);
+ 	if (!parts) return null;
+@@ -99,6 +195,14 @@ export function forcedPartsFromQuery({ at, date } = {}) {
+ 	return parts;
+ }
+ 
++/**
++ * 将日程规则中的原始 `when` 条件预编译为标准化时间窗口对象。
++ * 支持无时间字段（全天）、`at + durationMin`（默认 60 分钟）和 `from + to` 三种时间写法。
++ *
++ * @param {Object} when - 规则中的原始 `when` 配置对象。
++ * @returns {{ from: number, to: number, cross: boolean, full: boolean, date: string | null, dates: string[] | null, fromDate: string | null, toDate: string | null, months: number[] | null, days: number[] | null }} 标准化窗口对象。
++ * @throws {Error} 缺少 `when` 或时间格式非法时抛出异常。
++ */
+ function normalizeWhen(when) {
+ 	if (!when) throw new Error('定时规则缺少 when');
+ 	const date = {
+@@ -126,6 +230,14 @@ function normalizeWhen(when) {
+ 	return { from, to, cross, full, ...date };
+ }
+ 
++/**
++ * 分别评估标准化时间窗口 `win` 的日期条件与时段/星期条件是否命中。
++ * 跨午夜时段在凌晨（`minute < win.to`）会使用前一天的星期校验 `win.days`。
++ *
++ * @param {Object} win - `normalizeWhen` 返回的窗口对象。
++ * @param {Object} p - 待评估的时间片段。
++ * @returns {{ dateOk: boolean, timeOk: boolean }} 日期与时间各自的命中布尔结果。
++ */
+ function checkWhen(win, p) {
+ 	let dateOk = true;
+ 	if (win.months?.length) dateOk = dateOk && win.months.includes(p.month);
+@@ -144,16 +256,41 @@ function checkWhen(win, p) {
+ 	return { dateOk: !!dateOk, timeOk: !!timeOk };
+ }
+ 
++/**
++ * 获取当前系统时刻在指定时区下的时间片段对象。
++ *
++ * @param {string} [timeZone='Asia/Shanghai'] - IANA 时区标识。
++ * @returns {{ weekday: number, minute: number, year: number, month: number, day: number, dateKey: string, monthDay: string }} 当前时间片段。
++ */
+ export function nowParts(timeZone = 'Asia/Shanghai') {
+ 	return zoneParts(new Date(), timeZone);
+ }
+ 
++/**
++ * 一次性判定原始 `when` 规则条件是否匹配给定时间片段（省略 `parts` 时取当前默认时区时间）。
++ *
++ * @param {Object} when - 规则的 `when` 条件对象。
++ * @param {Object} [parts] - 可选时间片段，省略则自动取 `nowParts()`。
++ * @returns {boolean} 日期与时间条件同时满足返回 `true`。
++ */
+ export function matchesWhen(when, parts) {
+ 	const c = checkWhen(normalizeWhen(when), parts || nowParts());
+ 	return c.dateOk && c.timeOk;
+ }
+ 
++/**
++ * 角色日程定时调度器。
++ * 负责评估命中规则、发布 `'change'` 与 `'summon'` 事件、管理召唤状态及精确边界定时刷新。
++ */
+ export class Schedule {
++	/**
++	 * 构造日程调度器并预编译 `spec.rules` 中所有规则的时间窗口。
++	 *
++	 * @param {Object} opts - 初始化参数。
++	 * @param {Object} [opts.spec] - `schedule.json` 配置对象。
++	 * @param {Object | null} [opts.at=null] - 可选初始虚拟时间片段（非空时关闭真实时钟定时器）。
++	 * @param {number} [opts.pollMs=60000] - 兜底轮询间隔毫秒数（设为 `0` 关闭轮询）。
++	 */
+ 	constructor({ spec, at = null, pollMs = 60000 }) {
+ 		this.spec = spec || {};
+ 		this.timeZone = this.spec.timezone || 'Asia/Shanghai';
+@@ -178,45 +315,98 @@ export class Schedule {
+ 		this._onVisibility = () => { if (!document.hidden) this._evaluate(); };
+ 	}
+ 
++	/**
++	 * 注册日程事件监听器（支持 `'change'` 与 `'summon'`）。
++	 *
++	 * @param {'change'|'summon'} name - 事件名。
++	 * @param {(payload: Object) => void} fn - 监听回调函数。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	on(name, fn) {
+ 		if (!this._listeners.has(name)) this._listeners.set(name, new Set());
+ 		this._listeners.get(name).add(fn);
+ 		return this;
+ 	}
+ 
++	/**
++	 * 向已注册监听器广播指定事件。
++	 *
++	 * @param {string} name - 事件名。
++	 * @param {Object} payload - 事件载荷。
++	 */
+ 	_emit(name, payload) {
+ 		for (const fn of this._listeners.get(name) || []) fn(payload);
+ 	}
+ 
++	/**
++	 * 获取当前用于规则匹配的时间片段（优先使用虚拟调试时间 `forcedAt`）。
++	 *
++	 * @returns {Object} 当前时间片段对象。
++	 */
+ 	_nowParts() {
+ 		if (this.forcedAt) return this.forcedAt;
+ 		return zoneParts(new Date(), this.timeZone);
+ 	}
+ 
++	/**
++	 * 内部检查窗口日期与时间命中详情。
++	 *
++	 * @param {Object} win - 标准化时间窗口。
++	 * @param {Object} p - 时间片段。
++	 * @returns {{ dateOk: boolean, timeOk: boolean }} 命中详情。
++	 */
+ 	_check(win, p) {
+ 		return checkWhen(win, p);
+ 	}
+ 
++	/**
++	 * 判断标准化窗口是否完全命中。
++	 *
++	 * @param {Object} win - 标准化时间窗口。
++	 * @param {Object} p - 时间片段。
++	 * @returns {boolean} 命中返回 `true`。
++	 */
+ 	_match(win, p) {
+ 		const c = this._check(win, p);
+ 		return c.dateOk && c.timeOk;
+ 	}
+ 
++	/**
++	 * 获取当前应生效的“角色暂离/替身”规则（按规则数组顺序取首条命中且定义了 `action` 的规则）。
++	 * 当处于已召唤状态（`_summoned === true`）时固定返回 `null`。
++	 *
++	 * @returns {Object | null} 激活的暂离规则对象，或 `null`。
++	 */
+ 	getActive() {
+ 		if (this._summoned) return null;
+ 		const p = this._nowParts();
+ 		return this.rules.find((r) => r.action && this._match(r.win, p)) || null;
+ 	}
+ 
++	/**
++	 * 获取当前时刻所有命中的规则列表（不区分是否包含 `action` 或处于召唤状态）。
++	 *
++	 * @returns {Array<Object>} 命中的规则数组。
++	 */
+ 	getMatches() {
+ 		const p = this._nowParts();
+ 		return this.rules.filter((r) => this._match(r.win, p));
+ 	}
+ 
++	/**
++	 * 对外暴露当前生效时间片段（支持虚拟调试时间）。
++	 *
++	 * @returns {Object} 当前时间片段。
++	 */
+ 	nowParts() {
+ 		return this._nowParts();
+ 	}
+ 
++	/**
++	 * 提取当前命中的所有规则附带的 `dialogue` 台词包，格式化为 `Dialogue.setLinePacks()` 所需的标准结构。
++	 *
++	 * @returns {Array<Object>} 日程台词包列表（`id` 带 `schedule:` 前缀，默认 `mode: 'mix'`）。
++	 */
+ 	getLinePacks() {
+ 		const p = this._nowParts();
+ 		const out = [];
+@@ -240,6 +430,11 @@ export class Schedule {
+ 		return out;
+ 	}
+ 
++	/**
++	 * 输出全部规则在当前时刻的逐条诊断报告（日期命中、时段命中、是否激活、是否有台词等），便于调试日程配置。
++	 *
++	 * @returns {Array<{ id: string, label: string, when: Object, matched: boolean, dateOk: boolean, timeOk: boolean, active: boolean, hasDialogue: boolean, onClick: string }>} 诊断信息数组。
++	 */
+ 	explain() {
+ 		const p = this._nowParts();
+ 		const activeId = this._summoned ? null : (this.getActive()?.id || null);
+@@ -255,6 +450,12 @@ export class Schedule {
+ 		});
+ 	}
+ 
++	/**
++	 * 设置或清除虚拟调试时间片段，自动启停真实时钟定时器并强制重新评估全部规则。
++	 *
++	 * @param {Object | null} parts - 虚拟时间片段对象；传 `null` 恢复实时时钟。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setForced(parts) {
+ 		this.forcedAt = parts || null;
+ 		if (this._running) {
+@@ -271,12 +472,34 @@ export class Schedule {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 以 `{ at, date }` 便捷对象形式设置虚拟调试时间。
++	 *
++	 * @param {{ at?: string, date?: string }} [input] - 时间与日期覆写对象。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setForcedTime(input) {
+ 		return this.setForced(forcedPartsFromQuery(input || {}));
+ 	}
++	/**
++	 * 清除虚拟时间，恢复系统真实时钟。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	clearForcedTime() { return this.setForced(null); }
++	/**
++	 * 获取当前生效的虚拟时间片段（未覆写时为 `null`）。
++	 *
++	 * @returns {Object | null} 虚拟时间片段。
++	 */
+ 	getForcedTime() { return this.forcedAt; }
+ 
++	/**
++	 * 运行时动态调整兜底轮询周期（毫秒）。
++	 *
++	 * @param {number} ms - 新的轮询间隔（非负数值；`0` 表示关闭轮询，非法值回退 60000）。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setPollMs(ms) {
+ 		const n = Number(ms);
+ 		this.pollMs = Number.isFinite(n) && n >= 0 ? n : 60000;
+@@ -289,11 +512,21 @@ export class Schedule {
+ 		}
+ 		return this;
+ 	}
++	/**
++	 * 重置状态签名并立即强制重新评估一次日程，确保 `'change'` 事件被派发。
++	 */
+ 	_forceEvaluate() {
+ 		this._stateSig = '__unset__';
+ 		this._evaluate();
+ 	}
+ 
++	/**
++	 * 按优先级 `action.summonSeconds` → `rule.summonSeconds` → `spec.summonSeconds` → `6` 解析限时召唤秒数。
++	 *
++	 * @param {Object | null} rule - 命中规则对象。
++	 * @param {Object | null} action - 规则动作对象。
++	 * @returns {number} 正数秒数（默认 `6`）。
++	 */
+ 	_summonSecondsFor(rule, action) {
+ 		for (const v of [action?.summonSeconds, rule?.summonSeconds, this.spec.summonSeconds]) {
+ 			const n = Number(v);
+@@ -302,6 +535,15 @@ export class Schedule {
+ 		return 6;
+ 	}
+ 
++	/**
++	 * 触发“将暂离角色召唤回来”的流程：切换至召唤态、派发 `'summon'` 事件、重评日程隐藏遮罩；
++	 * 若模式为 `'summon_and_back'`，则在指定秒数后自动调用 `resume()` 恢复暂离状态。
++	 *
++	 * @param {Object | null} rule - 当前暂离规则。
++	 * @param {Object | null} action - 暂离动作配置。
++	 * @param {'summon'|'summon_and_back'|string} [behavior] - 召唤行为模式。
++	 * @returns {boolean} 恒返回 `true`。
++	 */
+ 	requestSummon(rule, action, behavior) {
+ 		const mode = behavior || action?.onClick || this.spec.onClick || 'summon';
+ 		const cfg = action?.summon || this.spec.summon || {};
+@@ -324,6 +566,11 @@ export class Schedule {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 结束召唤态并恢复按日程表规则自动判定（若仍在暂离时段内将重新显示替身遮罩）。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	resume() {
+ 		clearTimeout(this._summonTimer);
+ 		this._summonTimer = 0;
+@@ -334,6 +581,9 @@ export class Schedule {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 计算当前激活规则与生效台词包；仅当状态签名发生变化时才更新缓存并派发 `'change'` 事件。
++	 */
+ 	_evaluate() {
+ 		const active = this.getActive();
+ 		const packs = this.getLinePacks();
+@@ -354,6 +604,11 @@ export class Schedule {
+ 		});
+ 	}
+ 
++	/**
++	 * 收集全部规则时间窗口的起止分钟边界（去重升序），用于精确预约下一次状态跃迁时刻。
++	 *
++	 * @returns {number[]} 升序分钟边界数组（范围 `0..1439`）。
++	 */
+ 	_boundaries() {
+ 		const set = new Set();
+ 		for (const r of this.rules) {
+@@ -363,6 +618,9 @@ export class Schedule {
+ 		return [...set].filter((n) => Number.isFinite(n) && n >= 0 && n < 1440).sort((a, b) => a - b);
+ 	}
+ 
++	/**
++	 * 预约距当前最近的一条日程边界定时触发器，到期后立即重评并递归预约下一边界。
++	 */
+ 	_scheduleNext() {
+ 		if (this.forcedAt || !this._running) return;
+ 		const p = zoneParts(new Date(), this.timeZone);
+@@ -381,6 +639,11 @@ export class Schedule {
+ 		}, wait);
+ 	}
+ 
++	/**
++	 * 启动日程调度：立即执行首次评估，并在非虚拟时间模式下开启精准边界定时器、轮询与页面可见性监听。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	start() {
+ 		if (this._running) return this;
+ 		this._running = true;
+@@ -394,6 +657,11 @@ export class Schedule {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 停止日程调度并清理全部定时器与 `visibilitychange` 事件监听。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	stop() {
+ 		this._running = false;
+ 		clearTimeout(this._timer);
+@@ -404,6 +672,12 @@ export class Schedule {
+ 	}
+ }
+ 
++/**
++ * 仅依据 `"HH:MM"` 字符串构造当天本地日期的虚拟时间片段。
++ *
++ * @param {string} text - `"HH:MM"` 格式时间字符串。
++ * @returns {Object | null} 虚拟时间片段；空字符串返回 `null`。
++ */
+ export function forcedAtFromString(text) {
+ 	if (!text) return null;
+ 	const parts = partsFromLocalDate(new Date());
+@@ -411,7 +685,17 @@ export function forcedAtFromString(text) {
+ 	return parts;
+ }
+ 
++/**
++ * 角色暂离/替身遮罩层 UI 控制器。
++ * 负责向 `#sopp_schedule_overlay` 渲染替身图片与文案，并根据 `onClick` 策略响应用户点击。
++ */
+ export class ScheduleOverlay {
++	/**
++	 * 绑定遮罩层 DOM 容器并初始化隐藏状态。
++	 *
++	 * @param {HTMLElement | null} el - 遮罩容器元素（通常为 `#sopp_schedule_overlay`）。
++	 * @param {string | URL} assetBase - 角色资源基准 URL，用于解析 `action.art` 相对图片路径。
++	 */
+ 	constructor(el, assetBase) {
+ 		this.el = el;
+ 		this.assetBase = assetBase;
+@@ -424,24 +708,54 @@ export class ScheduleOverlay {
+ 		this.hide();
+ 	}
+ 
++	/**
++	 * 注册遮罩交互事件监听器（支持 `'click'` 与 `'summon'`）。
++	 *
++	 * @param {'click'|'summon'} name - 事件名。
++	 * @param {(payload: Object) => void} fn - 监听回调函数。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	on(name, fn) {
+ 		if (!this._listeners.has(name)) this._listeners.set(name, new Set());
+ 		this._listeners.get(name).add(fn);
+ 		return this;
+ 	}
++	/**
++	 * 内部派发事件给对应监听器。
++	 *
++	 * @param {string} name - 事件名。
++	 * @param {Object} payload - 事件载荷。
++	 */
+ 	_emit(name, payload) {
+ 		for (const fn of this._listeners.get(name) || []) fn(payload);
+ 	}
++	/**
++	 * 设置规则未单独指定 `action.onClick` 时的默认点击行为。
++	 *
++	 * @param {'ignore'|'summon'|'summon_and_back'} behavior - 默认点击行为模式。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setDefaultBehavior(behavior) {
+ 		if (behavior === 'ignore' || behavior === 'summon' || behavior === 'summon_and_back') {
+ 			this._defaultBehavior = behavior;
+ 		}
+ 		return this;
+ 	}
++	/**
++	 * 获取当前激活遮罩的实际点击行为（优先取 `currentAction.onClick`，否则取 `_defaultBehavior`）。
++	 *
++	 * @returns {'ignore'|'summon'|'summon_and_back'|string} 当前行为模式。
++	 */
+ 	get currentBehavior() {
+ 		return this.currentAction?.onClick || this._defaultBehavior;
+ 	}
+ 
++	/**
++	 * 显示替身遮罩层，按 `action` 配置动态构建替身图（`art`）、正文（`text`）、副标题（`caption`）与交互提示（`hint`）。
++	 *
++	 * @param {{ art?: string, text?: string, caption?: string, hint?: string, onClick?: string, summonSeconds?: number }} action - 替身展示配置。
++	 * @param {Object | null} [rule=null] - 关联的日程规则对象。
++	 */
+ 	show(action, rule = null) {
+ 		const card = document.createElement('div');
+ 		card.className = 'sopp_schedule_card';
+@@ -489,6 +803,11 @@ export class ScheduleOverlay {
+ 		this.el.hidden = false;
+ 	}
+ 
++	/**
++	 * 处理遮罩点击事件：先派发 `'click'`，若行为属于可召唤类型则再派发 `'summon'`。
++	 *
++	 * @param {MouseEvent} event - 原生点击事件对象。
++	 */
+ 	handleClick(event) {
+ 		if (this.el?.hidden) return;
+ 		const payload = {
+@@ -503,6 +822,9 @@ export class ScheduleOverlay {
+ 		}
+ 	}
+ 
++	/**
++	 * 清空遮罩层内部节点并隐藏遮罩，重置当前规则引用。
++	 */
+ 	hide() {
+ 		if (!this.el) return;
+ 		while (this.el.firstChild) this.el.removeChild(this.el.firstChild);
+@@ -512,6 +834,9 @@ export class ScheduleOverlay {
+ 		this.currentRule = null;
+ 	}
+ 
++	/**
++	 * 销毁遮罩控制器，解绑点击事件监听并清空所有自定义事件回调。
++	 */
+ 	destroy() {
+ 		if (this.el?.removeEventListener) this.el.removeEventListener('click', this._onClick);
+ 		this._listeners.clear();
+diff --git a/js/segment-store.js b/js/segment-store.js
+index 7e4a4c0..ea7d380 100644
+--- a/js/segment-store.js
++++ b/js/segment-store.js
+@@ -1,10 +1,62 @@
+ 
++/**
++ * @file js/segment-store.js
++ *
++ * 【文件用途】
++ * 提供「纸偶 / SOPP」动画系统的 SVG transform 片段存储容器（SegmentStore）。
++ * 用于将多个并发动画源（常驻循环动画、一次性动作、开场动画、拖拽输入、回弹释放、冻结保持等）
++ * 对同一渲染目标产生的 SVG 变换字符串按唯一 ID 独立托管，避免彼此直接覆盖 DOM 属性。
++ *
++ * 【核心功能】
++ * 1. 按片段 ID（如 `autoplay:hairTipSwing:hair-side`、`action:nod:heads`）写入、删除与前缀批量操作。
++ * 2. 将同一渲染目标（图层 ID、骨骼/分组 ID 或 `figure`）名下的全部有效变换片段按插入顺序拼接为单个 SVG `transform` 字符串。
++ * 3. 在任意写入、删除、前缀迁移或清空发生后，精确计算受影响的目标集合并触发 `onChange` 回调，驱动最小范围的 DOM 重绘。
++ * 4. 提供调试快照导出（`describe`），便于排查当前生效的全部变换通道。
++ *
++ * 【运行方法】
++ * 本文件为纯 ES Module，不直接操作 DOM，可运行于浏览器或 Node.js 环境。
++ * 通常由 `js/character-model.js` 在初始化 `CharacterModel` 时实例化，并把 `onChange` 绑定到
++ * `_composeTarget()`；再通过上下文委托给 `js/action-engine.js` 写入或回收变换片段：
++ * ```js
++ * import { SegmentStore } from './segment-store.js';
++ * const store = new SegmentStore((targets) => targets.forEach(renderTarget));
++ * store.write('autoplay:sway:hair-back', 'hair-back', 'rotate(2.000)');
++ * const tf = store.compose('hair-back');
++ * ```
++ *
++ * 【注意事项】
++ * - 片段拼接顺序由底层 `Map` 的插入顺序决定；由于 SVG `transform` 矩阵乘法不满足交换律，
++ *   调用方应保持一致的写入顺序或通过 `renamePrefix` 在原槽位迁移前缀以维持顺序稳定。
++ * - `removePrefix` 与 `renamePrefix` 的匹配规则为“完全等于前缀，或以 `<prefix>:` 开头”，
++ *   因此推荐统一采用冒号分隔的命名空间（如 `input:<action>:<clip>:<target>`）。
++ * - 若同一片段 ID 在重新 `write` 时更换了 `target`，旧目标与新目标都会被同时纳入 `onChange` 通知列表。
++ */
++
++/**
++ * SVG 变换片段注册表。
++ * 维护 `id -> { target, str }` 的映射表，并在变更时回调通知受影响的渲染目标列表。
++ */
+ export class SegmentStore {
++	/**
++	 * 创建变换片段存储实例。
++	 *
++	 * @param {(targets: string[]) => void} [onChange] - 片段变更回调，参数为本次受影响的去重目标 ID 数组。
++	 */
+ 	constructor(onChange = () => {}) {
++		/** @type {Map<string, { target: string, str: string }>} */
+ 		this.map = new Map();
+ 		this.onChange = onChange;
+ 	}
+ 
++	/**
++	 * 写入或更新一条变换片段。
++	 * 若该 ID 此前绑定了不同的目标，旧目标也会一并通知以清理残留变换。
++	 *
++	 * @param {string} id - 片段唯一标识（通常采用 `<前缀>:<目标>` 格式）。
++	 * @param {string} target - 变换作用的渲染目标 ID（图层 ID、骨骼/分组 ID 或 `'figure'`）。
++	 * @param {string} str - SVG `transform` 属性片段字符串（为空串时在拼接阶段会被忽略）。
++	 * @returns {string[]} 本次受影响的去重目标 ID 数组。
++	 */
+ 	write(id, target, str) {
+ 		const old = this.map.get(id);
+ 		const touched = new Set([target]);
+@@ -14,6 +66,12 @@ export class SegmentStore {
+ 		return [...touched];
+ 	}
+ 
++	/**
++	 * 按唯一 ID 移除单条变换片段。
++	 *
++	 * @param {string} id - 要删除的片段 ID。
++	 * @returns {string[]} 被影响的目标 ID 数组；若片段不存在则返回空数组且不触发 `onChange`。
++	 */
+ 	remove(id) {
+ 		const old = this.map.get(id);
+ 		if (!old) return [];
+@@ -22,6 +80,13 @@ export class SegmentStore {
+ 		return [old.target];
+ 	}
+ 
++	/**
++	 * 按命名空间前缀批量移除片段。
++	 * 匹配条件为 `id === prefix` 或 `id.startsWith(prefix + ':')`。
++	 *
++	 * @param {string} prefix - 片段前缀（例如 `'action:nod'` 或 `'autoplay:hairTipSwing'`）。
++	 * @returns {string[]} 受影响的目标 ID 数组；无匹配项时返回空数组。
++	 */
+ 	removePrefix(prefix) {
+ 		const touched = new Set();
+ 		for (const [id, seg] of [...this.map]) {
+@@ -34,6 +99,14 @@ export class SegmentStore {
+ 		return [...touched];
+ 	}
+ 
++	/**
++	 * 将指定前缀下的所有片段重命名为新前缀，同时保持底层 Map 中各条目的相对顺序不变。
++	 * 常用于拖拽结束时将 `input:` 片段平滑转为 `release:` 或 `hold:` 片段。
++	 *
++	 * @param {string} from - 原前缀。
++	 * @param {string} to - 新前缀。
++	 * @returns {string[]} 受影响的目标 ID 数组；无匹配项时返回空数组。
++	 */
+ 	renamePrefix(from, to) {
+ 		const next = new Map();
+ 		const touched = new Set();
+@@ -51,6 +124,12 @@ export class SegmentStore {
+ 		return [...touched];
+ 	}
+ 
++	/**
++	 * 将指定目标名下的全部非空变换片段按插入顺序以空格拼接，生成完整的 SVG `transform` 字符串。
++	 *
++	 * @param {string} target - 渲染目标 ID。
++	 * @returns {string} 拼接后的 SVG `transform` 字符串；无有效片段时返回空字符串。
++	 */
+ 	compose(target) {
+ 		const parts = [];
+ 		for (const seg of this.map.values()) {
+@@ -59,10 +138,20 @@ export class SegmentStore {
+ 		return parts.join(' ');
+ 	}
+ 
++	/**
++	 * 导出当前存储中的所有片段快照，供调试与状态检查使用。
++	 *
++	 * @returns {Array<{ id: string, target: string, transform: string }>} 片段描述数组。
++	 */
+ 	describe() {
+ 		return [...this.map].map(([id, seg]) => ({ id, target: seg.target, transform: seg.str }));
+ 	}
+ 
++	/**
++	 * 清空全部变换片段，并通知所有曾受影响的目标重新渲染。
++	 *
++	 * @returns {string[]} 被清空前涉及的全部去重目标 ID 数组。
++	 */
+ 	clear() {
+ 		const touched = [...new Set([...this.map.values()].map((s) => s.target))];
+ 		this.map.clear();
+diff --git a/js/skeleton.js b/js/skeleton.js
+index 3de1ebd..d7c35b8 100755
+--- a/js/skeleton.js
++++ b/js/skeleton.js
+@@ -1,12 +1,72 @@
++/**
++ * @file js/skeleton.js
++ *
++ * 【文件用途】
++ * 实现「纸偶 / SOPP」的树状骨骼与骨骼分组变换引擎（`Skeleton`）。
++ * 将角色图层绑定到具备父子层级与显式关节点（`pivot`）的骨骼树上，
++ * 计算每条骨骼及每个图层在画布坐标系下的累积 SVG 世界变换矩阵字符串。
++ *
++ * 【核心功能】
++ * 1. 骨骼树构建与严格校验：支持数组或对象映射定义 `bones`，强制每根骨骼显式声明 `pivot: [x, y]`；自动检测重复 ID、缺失父节点、父子环路、无根节点及同一图层被多根骨骼重复认领；未认领图层自动挂载到根骨骼。
++ * 2. 骨骼分组（`groups`）双模式支持：
++ *    - `mode: 'each'`：对成员骨骼逐一下发变换（各自绕自身 `pivot` 运动，如双臂各自绕肩部摆动）。
++ *    - `mode: 'rigid'`：以分组自身 `pivot` 构造统一父级变换矩阵，前置作用于成员骨骼及其全部后代子树（如整体镜像转身、上半身前倾）。
++ * 3. 图层覆写与初始姿态：读取 `layerOverrides` 供 `CharacterModel` 覆盖图层的 `transform`/`anchor`，并支持 `initialPose` 设定非中性默认姿态。
++ * 4. 变换求值与记忆化缓存：`worldMatrix(boneId)` 缓存每条骨骼的世界变换串，任意状态修改调用 `invalidate()` 清空缓存。
++ * 5. 丰富的绝对/增量控制与快照接口：`setBone` / `patchBone` / `setGroup` / `patchGroup` / `rotate*` / `flip*` / `snapshot` / `restore` / `resetAll`。
++ *
++ * 【运行方法】
++ * 本文件为纯 ES Module，不依赖 DOM，可在浏览器与 Node.js 中直接导入使用。
++ * 运行时由 `js/character-model.js` 实例化，通过 `matrixOfLayer(layerId)` 参与每一帧图层 `transform` 拼装，
++ * 并通过 `setAction(id, str)` 接收动画引擎对骨骼/分组施加的动态变换片段：
++ * ```js
++ * import { Skeleton } from './skeleton.js';
++ * const sk = new Skeleton(skeletonJson, { layerIds, canvas: { width: 400, height: 600 } });
++ * sk.rotateBone('heads', 8);
++ * const tf = sk.matrixOfLayer('head');
++ * ```
++ *
++ * 【注意事项】
++ * - 骨骼树仅决定变换继承关系，**完全不决定绘制层级（z-order）**；绘制顺序始终由 `layout.json` 的 `order` 控制。
++ * - 当 `skeleton.json` 为空对象 `{}` 或缺少 `bones` 时，会自动生成一个以画布中心 `[W/2, H/2]` 为 `pivot` 的兜底 `root` 骨骼，且后续调用 `setCanvas()` 时会自动更新其 `pivot`。
++ * - `setBone` / `setGroup` 是绝对赋值覆盖，`patchBone` / `patchGroup` 是增量叠加（`rotation`/`dx`/`dy` 相加，`scaleX`/`scaleY` 相乘，`flipX: true` / `flipY: true` 执行布尔取反）。
++ * - `setAction(id, str)` 写入的动画片段插在骨骼自身的 `translate(px, py) rotate() scale() [action] translate(-px, -py)` 局部枢轴坐标系内，因此动画针对骨骼时直接以骨骼 `pivot` 为原点生效。
++ */
++
++/**
++ * 将数值格式化为固定 3 位小数字符串，用于生成 SVG transform。
++ *
++ * @param {number} v - 输入数值。
++ * @returns {string} 3 位小数字符串。
++ */
+ const f = (v) => Number(v || 0).toFixed(3);
++/**
++ * 校验输入是否为有限数值，否则返回默认值。
++ *
++ * @param {*} v - 待检值。
++ * @param {number} [d=0] - 回退默认值。
++ * @returns {number} 有限数值。
++ */
+ const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
+ 
++/** 单根骨骼或分组状态支持的所有变换通道字段名列表。 */
+ const BONE_FIELDS = ['rotation', 'dx', 'dy', 'scaleX', 'scaleY', 'flipX', 'flipY'];
+ 
++/**
++ * 生成中性（单位变换）骨骼状态对象。
++ *
++ * @returns {{ rotation: number, dx: number, dy: number, scaleX: number, scaleY: number, flipX: boolean, flipY: boolean }} 初始中性状态。
++ */
+ function neutralState() {
+ 	return { rotation: 0, dx: 0, dy: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false };
+ }
+ 
++/**
++ * 从外部输入对象中白名单提取并规范化骨骼变换补丁字段。
++ *
++ * @param {Object} [patch={}] - 原始属性补丁。
++ * @returns {Partial<{ rotation: number, dx: number, dy: number, scaleX: number, scaleY: number, flipX: boolean, flipY: boolean }>} 过滤并类型规整后的补丁对象。
++ */
+ function takePatch(patch = {}) {
+ 	const out = {};
+ 	for (const k of BONE_FIELDS) {
+@@ -18,7 +78,19 @@ function takePatch(patch = {}) {
+ 	return out;
+ }
+ 
++/**
++ * 纸偶骨骼树与分组控制器。
++ */
+ export class Skeleton {
++	/**
++	 * 初始化骨骼实例并立即构建骨骼树、图层归属表与分组表。
++	 *
++	 * @param {Object} [spec={}] - `skeleton.json` 配置对象（可为空对象，自动生成默认 `root` 骨骼）。
++	 * @param {Object} [opts={}] - 外部上下文信息。
++	 * @param {string[]} [opts.layerIds=[]] - 角色全部图层 ID 列表，用于将未显式归属的图层挂到根骨骼。
++	 * @param {{ width: number, height: number }} [opts.canvas={ width: 400, height: 600 }] - 角色逻辑画布尺寸。
++	 * @throws {Error} 当 `spec` 中的骨骼定义不合法（缺 ID、重名、缺 pivot、parent 不存在、存在环路、图层冲突、空分组等）时抛出异常。
++	 */
+ 	constructor(spec = {}, { layerIds = [], canvas = { width: 400, height: 600 } } = {}) {
+ 		this.spec = spec || {};
+ 		this.canvas = canvas || { width: 400, height: 600 };
+@@ -32,6 +104,11 @@ export class Skeleton {
+ 		this._build();
+ 	}
+ 
++	/**
++	 * 解析 `this.spec`，完成骨骼节点校验、父子关系连线、环路检测、图层归属分配、分组构建以及 `initialPose` 应用。
++	 *
++	 * @throws {Error} 任意结构校验失败时抛出中文描述错误。
++	 */
+ 	_build() {
+ 		const spec = this.spec;
+ 		const W = num(this.canvas?.width, 400);
+@@ -74,6 +151,7 @@ export class Skeleton {
+ 			this.bones.set(id, node);
+ 		}
+ 
++		// 校验每个骨骼节点的父指针并建立父 → 子索引
+ 		for (const b of this.bones.values()) {
+ 			if (b.parent && !this.bones.has(b.parent)) {
+ 				throw new Error(`骨骼「${b.id}」的 parent「${b.parent}」不存在`);
+@@ -81,6 +159,7 @@ export class Skeleton {
+ 			if (b.parent) this.bones.get(b.parent).children.push(b.id);
+ 		}
+ 
++		// 沿父链回溯检测有向环路，防止世界矩阵求值死循环
+ 		for (const b of this.bones.values()) {
+ 			const seen = new Set([b.id]);
+ 			let p = b.parent;
+@@ -95,6 +174,7 @@ export class Skeleton {
+ 		if (!roots.length) throw new Error('骨骼树没有根节点');
+ 		this.rootId = roots[0].id;
+ 
++		// 映射图层到唯一骨骼，未显式声明的图层自动归入首个根骨骼
+ 		for (const b of this.bones.values()) {
+ 			for (const lid of b.layers) {
+ 				if (this.layerBone.has(lid) && this.layerBone.get(lid) !== b.id) {
+@@ -142,6 +222,15 @@ export class Skeleton {
+ 		this.invalidate();
+ 	}
+ 
++	/**
++	 * 将单个节点（骨骼或 rigid 分组）的枢轴、姿态状态和附加动画字符串编译为 SVG `transform` 字符串。
++	 * 顺序：`translate(dx, dy)` → `translate(px, py) rotate(rot) scale(sx, sy) [action] translate(-px, -py)`。
++	 *
++	 * @param {[number, number]} pivot - 枢轴坐标 `[px, py]`。
++	 * @param {{ rotation: number, dx: number, dy: number, scaleX: number, scaleY: number, flipX: boolean, flipY: boolean }} state - 当前节点变换状态。
++	 * @param {string} [action=''] - 来自 `ActionEngine`/`SegmentStore` 的附加局部变换字符串。
++	 * @returns {string} 拼装后的 SVG `transform` 字符串。
++	 */
+ 	_core(pivot, state, action = '') {
+ 		const [px, py] = pivot;
+ 		const rot = num(state.rotation, 0);
+@@ -161,16 +250,35 @@ export class Skeleton {
+ 		return parts.join(' ');
+ 	}
+ 
++	/**
++	 * 判断某个分组是否处于非中性状态（存在动作片段或任意变换偏离初始单位值）。
++	 *
++	 * @param {Object} g - 分组内部节点对象。
++	 * @returns {boolean} 需要输出分组矩阵时返回 `true`。
++	 */
+ 	_groupActive(g) {
+ 		if (g.action) return true;
+ 		const s = g.state;
+ 		return !!(s.rotation || s.dx || s.dy || s.scaleX !== 1 || s.scaleY !== 1 || s.flipX || s.flipY);
+ 	}
+ 
++	/**
++	 * 计算单个 `rigid` 分组自身的变换矩阵字符串。
++	 *
++	 * @param {Object} g - 分组内部节点对象。
++	 * @returns {string} SVG `transform` 字符串。
++	 */
+ 	_groupMatrix(g) {
+ 		return this._core(g.pivot, g.state, g.action);
+ 	}
+ 
++	/**
++	 * 计算指定骨骼的完整世界变换字符串（带记忆化缓存）。
++	 * 组合顺序为：命中当前祖先链的激活 `rigid` 分组矩阵前缀 + 从根骨骼到目标骨骼的局部变换链。
++	 *
++	 * @param {string} boneId - 目标骨骼 ID。
++	 * @returns {string} 累积后的 SVG `transform` 字符串；骨骼不存在时返回空串。
++	 */
+ 	worldMatrix(boneId) {
+ 		if (this._cache.has(boneId)) return this._cache.get(boneId);
+ 		const node = this.bones.get(boneId);
+@@ -200,21 +308,69 @@ export class Skeleton {
+ 		return out;
+ 	}
+ 
++	/**
++	 * 获取指定图层所属骨骼的完整世界变换字符串。
++	 *
++	 * @param {string} layerId - 图层 ID。
++	 * @returns {string} SVG `transform` 字符串。
++	 */
+ 	matrixOfLayer(layerId) {
+ 		return this.worldMatrix(this.layerBone.get(layerId) || this.rootId);
+ 	}
+ 
++	/**
++	 * 查询指定图层绑定的骨骼 ID（未显式声明者返回 `rootId`）。
++	 *
++	 * @param {string} layerId - 图层 ID。
++	 * @returns {string | null} 所属骨骼 ID。
++	 */
+ 	boneOfLayer(layerId) { return this.layerBone.get(layerId) || this.rootId; }
++	/**
++	 * 判断是否存在指定 ID 的骨骼或骨骼分组。
++	 *
++	 * @param {string} id - 骨骼或分组 ID。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	hasNode(id) { return this.bones.has(id) || this.groups.has(id); }
++	/**
++	 * 判断是否存在指定 ID 的骨骼。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	hasBone(id) { return this.bones.has(id); }
++	/**
++	 * 判断是否存在指定 ID 的骨骼分组。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @returns {boolean} 存在返回 `true`。
++	 */
+ 	hasGroup(id) { return this.groups.has(id); }
++	/**
++	 * 获取指定骨骼或分组的枢轴坐标副本 `[x, y]`。
++	 *
++	 * @param {string} id - 骨骼或分组 ID。
++	 * @returns {[number, number] | null} 枢轴坐标；节点不存在时返回 `null`。
++	 */
+ 	pivotOf(id) {
+ 		const n = this.bones.get(id) || this.groups.get(id);
+ 		return n ? [...n.pivot] : null;
+ 	}
+ 
++	/**
++	 * 清空世界矩阵缓存，强制下次查询重新计算。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	invalidate() { this._cache.clear(); return this; }
+ 
++	/**
++	 * 更新画布尺寸，并同步刷新所有依赖默认画布中心的兜底根骨骼与分组的 `pivot`。
++	 *
++	 * @param {number} width - 新画布宽度。
++	 * @param {number} height - 新画布高度。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	setCanvas(width, height) {
+ 		const W = num(width, this.canvas?.width || 400);
+ 		const H = num(height, this.canvas?.height || 600);
+@@ -228,6 +384,13 @@ export class Skeleton {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 为指定骨骼或分组挂载来自 `ActionEngine` 的实时动画变换字符串。
++	 *
++	 * @param {string} id - 骨骼或分组 ID。
++	 * @param {string} str - 合并后的 SVG 变换片段（空字符串表示清除动画覆写）。
++	 * @returns {boolean} 节点存在并更新成功返回 `true`，否则返回 `false`。
++	 */
+ 	setAction(id, str) {
+ 		const n = this.bones.get(id) || this.groups.get(id);
+ 		if (!n) return false;
+@@ -236,6 +399,11 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 列出全部骨骼的只读快照数组。
++	 *
++	 * @returns {Array<{ id: string, label: string, parent: string | null, pivot: [number, number], layers: string[], children: string[], state: Object }>} 骨骼信息列表。
++	 */
+ 	listBones() {
+ 		return [...this.bones.values()].map((b) => ({
+ 			id: b.id, label: b.label, parent: b.parent, pivot: [...b.pivot],
+@@ -243,6 +411,11 @@ export class Skeleton {
+ 		}));
+ 	}
+ 
++	/**
++	 * 列出全部骨骼分组的只读快照数组。
++	 *
++	 * @returns {Array<{ id: string, label: string, mode: 'each'|'rigid', members: string[], pivot: [number, number], state: Object }>} 分组信息列表。
++	 */
+ 	listGroups() {
+ 		return [...this.groups.values()].map((g) => ({
+ 			id: g.id, label: g.label, mode: g.mode, members: [...g.members],
+@@ -250,16 +423,35 @@ export class Skeleton {
+ 		}));
+ 	}
+ 
++	/**
++	 * 读取单根骨骼的当前变换状态拷贝。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @returns {Object | null} 状态对象副本；不存在返回 `null`。
++	 */
+ 	getBoneState(id) {
+ 		const b = this.bones.get(id);
+ 		return b ? { ...b.state } : null;
+ 	}
+ 
++	/**
++	 * 读取单个分组的当前变换状态拷贝。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @returns {Object | null} 状态对象副本；不存在返回 `null`。
++	 */
+ 	getGroupState(id) {
+ 		const g = this.groups.get(id);
+ 		return g ? { ...g.state } : null;
+ 	}
+ 
++	/**
++	 * 以绝对覆盖方式设置单根骨骼的变换通道。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @param {Partial<{ rotation: number, dx: number, dy: number, scaleX: number, scaleY: number, flipX: boolean, flipY: boolean }>} [patch={}] - 要覆盖的绝对目标值。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	setBone(id, patch = {}) {
+ 		const b = this.bones.get(id);
+ 		if (!b) return false;
+@@ -268,6 +460,14 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 以增量叠加方式调整单根骨骼状态：
++	 * `rotation`/`dx`/`dy` 执行加法，`scaleX`/`scaleY` 执行乘法，`flipX: true`/`flipY: true` 执行翻转取反。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @param {Partial<{ rotation: number, dx: number, dy: number, scaleX: number, scaleY: number, flipX: boolean, flipY: boolean }>} [patch={}] - 增量变换参数。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	patchBone(id, patch = {}) {
+ 		const b = this.bones.get(id);
+ 		if (!b) return false;
+@@ -283,6 +483,12 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 将单根骨骼恢复到初始姿态（含 `initialPose`）并清空其动画片段。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	resetBone(id) {
+ 		const b = this.bones.get(id);
+ 		if (!b) return false;
+@@ -292,6 +498,13 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 以绝对覆盖方式设置骨骼分组状态：`each` 模式逐一作用于成员骨骼，`rigid` 模式作用于分组自身矩阵。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @param {Object} [patch={}] - 绝对变换通道补丁。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	setGroup(id, patch = {}) {
+ 		const g = this.groups.get(id);
+ 		if (!g) return false;
+@@ -304,6 +517,13 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 以增量叠加方式调整骨骼分组状态：`each` 模式透传给成员骨骼，`rigid` 模式累加在分组自身状态上。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @param {Object} [patch={}] - 增量变换补丁。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	patchGroup(id, patch = {}) {
+ 		const g = this.groups.get(id);
+ 		if (!g) return false;
+@@ -323,6 +543,12 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 重置指定分组到初始姿态并清空其动画片段；若为 `each` 模式则同时重置所有成员骨骼。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	resetGroup(id) {
+ 		const g = this.groups.get(id);
+ 		if (!g) return false;
+@@ -333,27 +559,80 @@ export class Skeleton {
+ 		return true;
+ 	}
+ 
++	/**
++	 * 相对当前角度旋转单根骨骼（增量叠加）。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @param {number} deg - 旋转角度增量（度）。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	rotateBone(id, deg) { return this.patchBone(id, { rotation: deg }); }
++	/**
++	 * 水平翻转单根骨骼；省略 `on` 时执行取反切换，传入布尔值时直接设定目标态。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @param {boolean} [on] - 目标水平翻转状态；省略表示切换。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	flipBoneX(id, on) {
+ 		return on === undefined ? this.patchBone(id, { flipX: true }) : this.setBone(id, { flipX: !!on });
+ 	}
++	/**
++	 * 垂直翻转单根骨骼；省略 `on` 时执行取反切换，传入布尔值时直接设定目标态。
++	 *
++	 * @param {string} id - 骨骼 ID。
++	 * @param {boolean} [on] - 目标垂直翻转状态；省略表示切换。
++	 * @returns {boolean} 骨骼存在返回 `true`。
++	 */
+ 	flipBoneY(id, on) {
+ 		return on === undefined ? this.patchBone(id, { flipY: true }) : this.setBone(id, { flipY: !!on });
+ 	}
++	/**
++	 * 相对当前角度旋转骨骼分组（增量叠加）。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @param {number} deg - 旋转角度增量（度）。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	rotateGroup(id, deg) { return this.patchGroup(id, { rotation: deg }); }
++	/**
++	 * 水平翻转骨骼分组；省略 `on` 时执行取反切换，传入布尔值时直接设定目标态。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @param {boolean} [on] - 目标水平翻转状态；省略表示切换。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	flipGroupX(id, on) {
+ 		return on === undefined ? this.patchGroup(id, { flipX: true }) : this.setGroup(id, { flipX: !!on });
+ 	}
++	/**
++	 * 垂直翻转骨骼分组；省略 `on` 时执行取反切换，传入布尔值时直接设定目标态。
++	 *
++	 * @param {string} id - 分组 ID。
++	 * @param {boolean} [on] - 目标垂直翻转状态；省略表示切换。
++	 * @returns {boolean} 分组存在返回 `true`。
++	 */
+ 	flipGroupY(id, on) {
+ 		return on === undefined ? this.patchGroup(id, { flipY: true }) : this.setGroup(id, { flipY: !!on });
+ 	}
+ 
++	/**
++	 * 批量应用骨骼与分组的绝对状态补丁。
++	 *
++	 * @param {{ bones?: Record<string, Object>, groups?: Record<string, Object> }} [patch={}] - 批量状态补丁。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	applyPatch(patch = {}) {
+ 		for (const [id, p] of Object.entries(patch.bones || {})) this.setBone(id, p);
+ 		for (const [id, p] of Object.entries(patch.groups || {})) this.setGroup(id, p);
+ 		return this;
+ 	}
+ 
++	/**
++	 * 拍摄当前全部骨骼与分组状态的深拷贝快照，供后续 `restore()` 恢复。
++	 *
++	 * @returns {{ bones: Record<string, Object>, groups: Record<string, Object> }} 姿态快照。
++	 */
+ 	snapshot() {
+ 		return {
+ 			bones: Object.fromEntries([...this.bones].map(([id, b]) => [id, { ...b.state }])),
+@@ -361,6 +640,12 @@ export class Skeleton {
+ 		};
+ 	}
+ 
++	/**
++	 * 从 `snapshot()` 产物恢复各骨骼与分组姿态，同时清空全部骨骼上的动画片段。
++	 *
++	 * @param {{ bones?: Record<string, Object>, groups?: Record<string, Object> } | null} snap - 姿态快照。
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	restore(snap) {
+ 		if (!snap) return this;
+ 		for (const [id, s] of Object.entries(snap.bones || {})) {
+@@ -375,6 +660,11 @@ export class Skeleton {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 将所有骨骼与分组恢复至构造时的初始姿态（含 `initialPose`）并清空全部动画片段。
++	 *
++	 * @returns {this} 返回自身支持链式调用。
++	 */
+ 	resetAll() {
+ 		for (const b of this.bones.values()) { b.state = { ...b.initial }; b.action = ''; }
+ 		for (const g of this.groups.values()) { g.state = { ...g.initial }; g.action = ''; }
+@@ -382,6 +672,11 @@ export class Skeleton {
+ 		return this;
+ 	}
+ 
++	/**
++	 * 导出完整骨骼树诊断信息，包含根节点、骨骼列表、分组列表、层归属及每层当前的最终世界矩阵。
++	 *
++	 * @returns {{ rootId: string | null, bones: Array<Object>, groups: Array<Object>, layerBone: Record<string, string>, transforms: Record<string, string> }} 诊断描述对象。
++	 */
+ 	describe() {
+ 		return {
+ 			rootId: this.rootId,
+diff --git a/js/sopp_bbcode.js b/js/sopp_bbcode.js
+index 5d9fd14..bd0db67 100644
+--- a/js/sopp_bbcode.js
++++ b/js/sopp_bbcode.js
+@@ -1,14 +1,53 @@
++/**
++ * @file js/sopp_bbcode.js
++ *
++ * 【文件用途】
++ * 实现「纸偶 / SOPP」对话气泡专用的白名单 BBCode 解析与安全渲染器。
++ * 将受限集合的 BBCode 标记解析为轻量化 AST，并支持分别输出转义后的 HTML 字符串（`sopp_bbcode2html`）
++ * 或浏览器安全的 DOM DocumentFragment（`renderBBCodeDom`）。
++ *
++ * 【核心功能】
++ * 1. 行内格式标签解析：`[b]`、`[i]`、`[u]`、`[sup]`、`[sub]`、`[color=<css色值>]`、`[url=<href>]...[/url]`（及短写 `[url]...[/url]`）。
++ * 2. 交互控件标签：`[button]...[/button]` 与内建动作按钮自闭合槽位 `[prev]`、`[next]`、`[close]`、`[hide]`（支持文字或图片路径配置）。
++ * 3. 自定义挂载容器槽位：`[container=<id>]`，渲染为 `<span id="sopp_dialogue_container_<id>" class="sopp_dialogue_container"></span>`，供宿主页面外部 JS 注入复杂 UI（如表单、选项列表）。
++ * 4. 容错与防滥用限制：输入上限 `20000` 字符、最大嵌套深度 `32`、单句动作/容器槽位总数上限 `8`；未知标签、超深标签、非法颜色及未闭合标签均自动丢弃标签本身并保留内部文本。
++ *
++ * 【运行方法】
++ * 本文件核心解析与 HTML 导出（`parseBBCode`、`sopp_bbcode2html`、`hasBBCode`、`validateContainerId`）为纯 JS，可运行于浏览器或 Node.js；
++ * `renderBBCodeDom` 需要传入 `Document` 实例（由 `js/dialogue.js` 在气泡渲染阶段调用）。
++ * 宿主页面亦可通过 `js/app.js` 挂载的全局接口调用：
++ * ```js
++ * const html = window.sopp_bbcode2html('[b]你好[/b] [next] [container=quiz]');
++ * const domId = window.sopp_getContainerId('quiz'); // => 'sopp_dialogue_container_quiz'
++ * ```
++ *
++ * 【注意事项】
++ * - 与其余宽容丢弃的标签不同，`[container=<id>]` 的 `id` 经 `validateContainerId` 校验失败时会直接抛出 `Error`；在 `dialogue.js` 中会导致该条气泡显示“出错了！”。
++ * - `[url]` 标签当前未限制协议白名单（例如不会拦截 `javascript:`），若向气泡传入不可信用户输入，调用方须预先过滤或校验链接协议。
++ * - `[prev]`/`[next]`/`[close]`/`[hide]` 与 `[container=...]` 共享每句最多 `MAX_SLOTS = 8` 个槽位的配额，超出配额的槽位会被静默忽略。
++ * - 当超深或非法属性的同名开始标签被跳过时，后续出现的对应结束标签可能会提前闭合外层同名合法标签。
++ */
++
++/** `[container=<id>]` 渲染到 DOM 时自动拼接的 ID 前缀。 */
+ export const SOPP_CONTAINER_PREFIX = 'sopp_dialogue_container_'; //-- ID前缀，以免选择器撞车
+ 
++/** 纯文本样式行内标签集合（直接映射为同名 HTML 元素）。 */
+ const INLINE_TAGS = new Set(['b', 'i', 'u', 'sup', 'sub']);
++/** 需要起止配对闭合的标签集合。 */
+ const PAIRED_TAGS = new Set(['b', 'i', 'u', 'sup', 'sub', 'color', 'url', 'button']);
++/** 内建对话控制动作槽位标签集合（单标签，无需闭合）。 */
+ const ACTION_TAGS = new Set(['prev', 'next', 'close', 'hide']);
++/** 外部内容挂载容器槽位标签名（单标签，必填 `=id`）。 */
+ const CONTAINER_TAG = 'container';
+ 
++/** 单次解析允许的最大输入字符长度；超出后退化为剥离全部标签的纯文本。 */
+ const MAX_INPUT = 20000;
++/** 允许的最大配对标签嵌套深度。 */
+ const MAX_DEPTH = 32;
++/** 单条台词允许的动作按钮槽位与容器槽位总数上限。 */
+ const MAX_SLOTS = 8;
+ 
++/** 默认的内置对话控制按钮展示文案（可通过配置中的 `dialogue.buttons` 覆盖，或改配 `{ path }` 渲染图片）。 */
+ export const SOPP_DEFAULT_BUTTONS = Object.freeze({
+ 	close: Object.freeze({ text: '关闭' }),
+ 	hide: Object.freeze({ text: '隐藏' }),
+@@ -16,11 +55,21 @@ export const SOPP_DEFAULT_BUTTONS = Object.freeze({
+ 	prev: Object.freeze({ text: '上一步' })
+ });
+ 
++/** 校验 `[container=<id>]` 时禁止出现的字符集（ASCII 空白、控制符、CSS 选择器元字符与 HTML 特殊字符）。 */
+ //-- 禁止 ASCII 空白 / 控制符、CSS 选择器元字符、引号、尖括号、反斜杠与属性分隔符；
+ const BAD_ID_RE = /[\u0000-\u0020\u007f#.,:;!?()[\]{}<>"'`\\/|=+~*^$%&@]/u;
++/** 校验 `[color=...]` 时禁止出现的控制字符与可能破坏 CSS/HTML 属性结构的字符。 */
+ const BAD_COLOR_RE = /[\u0000-\u001f\u007f"'`;<>{}\\]/u;
++/** 匹配方括号 BBCode 记号的正则，单标签内容限定不跨行且不超过 200 字符。 */
+ const TOKEN_RE = /\[([^\]\n]{0,200})\]/g;
+ 
++/**
++ * 校验 `[container=<id>]` 的短 ID 合法性（非空、不含非法字符、Unicode 码点长度不超过 128）。
++ *
++ * @param {string} id - 容器短标识（不含 `SOPP_CONTAINER_PREFIX` 前缀）。
++ * @returns {string} 校验通过后的字符串形式 ID。
++ * @throws {Error} 当 ID 为空、含禁止字符或超过 128 个字符时抛出异常。
++ */
+ export function validateContainerId(id) {
+ 	const s = String(id ?? '');
+ 	if (!s) throw new Error('[SOPP] 容器 id 不能为空');
+@@ -29,6 +78,12 @@ export function validateContainerId(id) {
+ 	return s;
+ }
+ 
++/**
++ * 剥离属性字符串首尾成对的单引号或双引号。
++ *
++ * @param {*} v - 原始属性值。
++ * @returns {string} 去除外层引号后的字符串。
++ */
+ function unquote(v) {
+ 	const s = String(v);
+ 	if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"')
+@@ -38,16 +93,34 @@ function unquote(v) {
+ 	return s;
+ }
+ 
++/**
++ * 转义 HTML 文本与属性值中的 5 个保留字符（`& < > " '`），防止 HTML 注入。
++ *
++ * @param {*} s - 原始字符串。
++ * @returns {string} HTML 安全转义字符串。
++ */
+ function escapeHtml(s) {
+ 	return String(s).replace(/[&<>"']/g, (c) => ({
+ 		'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+ 	})[c]);
+ }
+ 
++/**
++ * 粗暴剥离文本中所有匹配 `[...]` 形态的标签片段，用于超长输入的降级回退。
++ *
++ * @param {string} src - 原始输入文本。
++ * @returns {string} 移除标签后的纯文本。
++ */
+ function stripTags(src) {
+ 	return src.replace(TOKEN_RE, '');
+ }
+ 
++/**
++ * 递归提取 AST 节点树中的纯文本内容（用于 `[url]...[/url]` 短写形式推导链接目标）。
++ *
++ * @param {Array<Object>} nodes - AST 节点数组。
++ * @returns {string} 拼接后的纯文本。
++ */
+ function textOf(nodes) {
+ 	let out = '';
+ 	for (const n of nodes || []) {
+@@ -58,10 +131,26 @@ function textOf(nodes) {
+ 	return out;
+ }
+ 
++/**
++ * 将用户传入的按钮配置与默认按钮文案浅合并。
++ *
++ * @param {{ buttons?: Record<string, { text?: string, path?: string }> }} [opts] - 渲染选项。
++ * @returns {Record<string, { text?: string, path?: string }>} 合并后的按钮映射表。
++ */
+ function buttonsOf(opts) {
+ 	return { ...SOPP_DEFAULT_BUTTONS, ...(opts?.buttons || {}) };
+ }
+ 
++/**
++ * 将 BBCode 字符串解析为 SOPP 内部 AST 节点数组。
++ * 节点类型（`n.t`）包括：`'text'`、`'node'`、`'color'`、`'url'`、`'button'`、`'container'`、`'action'`。
++ * 使用显式栈匹配起止标签；遇到交叉未闭合标签时会自顶向下将未闭合帧的子节点拍平回父级。
++ *
++ * @param {string} input - 待解析的 BBCode 源字符串。
++ * @param {{ buttons?: Record<string, Object> }} [opts={}] - 解析选项对象（当前函数体内保留兼容）。
++ * @returns {Array<Object>} 顶层 AST 节点数组。
++ * @throws {Error} 当 `[container=<id>]` 的 `id` 未通过 `validateContainerId` 校验时抛出异常。
++ */
+ export function parseBBCode(input, opts = {}) {
+ 	const src = String(input ?? '');
+ 	const buttons = buttonsOf(opts);
+@@ -90,6 +179,7 @@ export function parseBBCode(input, opts = {}) {
+ 		const name = (eq < 0 ? inside : inside.slice(0, eq)).trim();
+ 		const attr = eq < 0 ? '' : unquote(inside.slice(eq + 1));
+ 
++		// 处理闭合标签 `[/tag]`：向栈内回溯寻找最近的同名开放帧，中间未闭合帧全部拍平保留文本
+ 		if (name.startsWith('/')) {
+ 			const tag = name.slice(1).trim().toLowerCase();
+ 			let idx = -1;
+@@ -150,6 +240,13 @@ export function parseBBCode(input, opts = {}) {
+ 	return root.children;
+ }
+ 
++/**
++ * 根据按钮配置表为指定内置动作名生成按钮内容子节点（支持图片 `path` 或文字 `text`）。
++ *
++ * @param {Record<string, { text?: string, path?: string }>} buttons - 合并后的按钮配置表。
++ * @param {string} name - 动作名（`'prev'` | `'next'` | `'close'` | `'hide'`）。
++ * @returns {Array<{ t: 'img', src: string } | { t: 'text', v: string }>} 按钮内部 AST 子节点数组。
++ */
+ function buttonNodes(buttons, name) {
+ 	const b = buttons[name] || SOPP_DEFAULT_BUTTONS[name] || { text: name };
+ 	if (b && typeof b === 'object' && typeof b.path === 'string') {
+@@ -158,6 +255,13 @@ function buttonNodes(buttons, name) {
+ 	return [{ t: 'text', v: String(b?.text ?? name) }];
+ }
+ 
++/**
++ * 递归将 BBCode AST 节点数组序列化为经过属性与文本转义的 HTML 字符串。
++ *
++ * @param {Array<Object>} nodes - AST 节点列表。
++ * @param {Record<string, { text?: string, path?: string }>} buttons - 按钮配置表。
++ * @returns {string} HTML 字符串。
++ */
+ function toHtml(nodes, buttons) {
+ 	let out = '';
+ 	for (const n of nodes) {
+@@ -194,6 +298,14 @@ function toHtml(nodes, buttons) {
+ 	return out;
+ }
+ 
++/**
++ * 递归将 BBCode AST 节点数组构建为真实 DOM `DocumentFragment`（不经由 `innerHTML`）。
++ *
++ * @param {Array<Object>} nodes - AST 节点列表。
++ * @param {Record<string, { text?: string, path?: string }>} buttons - 按钮配置表。
++ * @param {Document} doc - 用于创建节点的 DOM 文档对象。
++ * @returns {DocumentFragment} 包含渲染结果的文档片段。
++ */
+ function toDom(nodes, buttons, doc) {
+ 	const frag = doc.createDocumentFragment();
+ 	for (const n of nodes) {
+@@ -244,14 +356,37 @@ function toDom(nodes, buttons, doc) {
+ 	return frag;
+ }
+ 
++/**
++ * 快速检测文本中是否包含疑似 BBCode 方括号标签（长度为 1~200 的非换行内容）。
++ *
++ * @param {string} text - 待检测字符串。
++ * @returns {boolean} 命中 `[...]` 模式返回 `true`。
++ */
+ export function hasBBCode(text) {
+ 	return /\[[^\]\n]{1,200}\]/.test(String(text ?? ''));
+ }
+ 
++/**
++ * 将 BBCode 字符串编译为安全转义的 HTML 字符串。
++ *
++ * @param {string} bbcode - BBCode 源字符串。
++ * @param {{ buttons?: Record<string, { text?: string, path?: string }> }} [opts={}] - 渲染选项。
++ * @returns {string} 渲染后的 HTML 字符串。
++ * @throws {Error} 当包含非法 `[container=<id>]` 时抛出异常。
++ */
+ export function sopp_bbcode2html(bbcode, opts = {}) {
+ 	return toHtml(parseBBCode(bbcode, opts), buttonsOf(opts));
+ }
+ 
++/**
++ * 将 BBCode 字符串编译为可直接挂载到页面元素的 DOM `DocumentFragment`。
++ *
++ * @param {string} bbcode - BBCode 源字符串。
++ * @param {{ buttons?: Record<string, { text?: string, path?: string }> }} opts - 渲染选项。
++ * @param {Document} doc - 目标文档对象（通常为 `document`）。
++ * @returns {DocumentFragment} 构建完成的 DOM 片段。
++ * @throws {Error} 当包含非法 `[container=<id>]` 时抛出异常。
++ */
+ export function renderBBCodeDom(bbcode, opts, doc) {
+ 	return toDom(parseBBCode(bbcode, opts), buttonsOf(opts), doc);
+ }
+\ No newline at end of file
+diff --git a/js/svg-convert.js b/js/svg-convert.js
+index 5ab54a3..b91d050 100755
+--- a/js/svg-convert.js
++++ b/js/svg-convert.js
+@@ -1,32 +1,101 @@
++/**
++ * @file js/svg-convert.js
++ *
++ * 【文件用途】
++ * 提供「纸偶 / SOPP」SVG 素材解析与双向格式转换能力：
++ * 一方面作为运行时底层解析依赖，为 `js/asset-source.js` 提取 SVG 素材块；
++ * 另一方面支持在“`<defs>` 素材库形态（lib）”与“平铺可编辑形态（flat）”之间互转，方便在矢量绘图软件中编辑。
++ *
++ * 【核心功能】
++ * 1. `parseLibParts`：解析 `<defs>` 内的 `<g id="...">` 素材定义表，供 `SvgDefsSource` 与 `libToFlat` 使用。
++ * 2. `parseFlatParts`：解析平铺 SVG 中带 `data-part="#id"` 属性的素材分组，供 `SvgFlatSource` 与 `flatToLib` 使用。
++ * 3. `parseFlatLayers`：提取平铺 SVG 中带 `data-layer` 元数据的图层列表并按 `data-order` 排序。
++ * 4. `libToFlat` / `flatToLib`：实现 `<defs>` 库格式与无 `<use>` 平铺可编辑格式之间的双向转换。
++ * 5. `roundTripIds`：提取 `<defs>` 中全部素材 ID 并按字典序排序，用于校验往返转换是否丢失部件。
++ *
++ * 【运行方法】
++ * 本文件为纯文本正则解析的 ES Module，不依赖 `DOMParser` 或浏览器 DOM，可在浏览器与 Node.js 脚本中直接导入使用。
++ * 运行时由 `js/asset-source.js` 静态导入 `parseLibParts` 与 `parseFlatParts`。
++ * ```js
++ * import { libToFlat, flatToLib, roundTripIds } from './svg-convert.js';
++ * const flatSvg = libToFlat(libSvgText, imageJson);
++ * const { svg: libSvg } = flatToLib(flatSvg);
++ * ```
++ *
++ * 【注意事项】
++ * - 切勿删除本文件！即使角色采用 `png-atlas` 模式，`js/asset-source.js` 顶层依然静态 `import` 了本模块，删除会导致整个应用加载失败。
++ * - 解析实现基于正则表达式匹配非嵌套的顶层 `<g>...</g>` 块（`[\s\S]*?` 非贪婪匹配）；若素材 `<g>` 内部嵌套子 `<g>` 标签，正则会在首个内层 `</g>` 提前截断，制作 SVG 素材时应避免在单个素材 `<g>` 内再嵌套 `<g>`。
++ * - `libToFlat` 仅处理带 `layer.part` 的常规层，若某层缺少 `part` 或引用的素材不在 `<defs>` 中会抛出错误。
++ */
++
+ //--此文件需要用于转换素材。请保留。
+ 
++/** 导出 SVG 文档时使用的标准根节点起始标签（包含 SVG 与 XLink 命名空间）。 */
+ const SVG_OPEN = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"';
+ 
++/**
++ * 转义 XML/SVG 属性值中的特殊字符。
++ *
++ * @param {*} s - 原始属性值。
++ * @returns {string} 转义后的安全字符串。
++ */
+ const escAttr = (s) => String(s)
+ 	.replace(/&/g, '&amp;')
+ 	.replace(/"/g, '&quot;')
+ 	.replace(/</g, '&lt;')
+ 	.replace(/>/g, '&gt;');
+ 
++/**
++ * 反转义 XML/SVG 属性值中的实体字符（最后还原 `&amp;` 避免二次反转义）。
++ *
++ * @param {*} s - 已转义的属性值。
++ * @returns {string} 还原后的原始字符串。
++ */
+ const unescAttr = (s) => String(s)
+ 	.replace(/&quot;/g, '"')
+ 	.replace(/&lt;/g, '<')
+ 	.replace(/&gt;/g, '>')
+ 	.replace(/&amp;/g, '&');
+ 
++/**
++ * 从标签属性串中读取指定双引号属性的值。
++ *
++ * @param {string} tagAttrs - 起始标签内的属性片段。
++ * @param {string} name - 属性名。
++ * @returns {string | null} 反转义后的属性值；不存在时返回 `null`。
++ */
+ function attrOf(tagAttrs, name) {
+ 	const m = tagAttrs.match(new RegExp(`\\b${name}="([^"]*)"`));
+ 	return m ? unescAttr(m[1]) : null;
+ }
+ 
++/**
++ * 移除 XML 文本中的所有注释节点 `<!-- ... -->`，避免注释内残留标签干扰正则解析。
++ *
++ * @param {string} xml - 原始 SVG/XML 文本。
++ * @returns {string} 去除注释后的文本。
++ */
+ function stripComments(xml) {
+ 	return xml.replace(/<!--[\s\S]*?-->/g, '');
+ }
+ 
++/**
++ * 将自闭合的 `<g ... />` 展开为 `<g ...></g>`，统一后续成对标签正则匹配。
++ *
++ * @param {string} xml - SVG/XML 文本。
++ * @returns {string} 规范化后的文本。
++ */
+ function normalizeSelfClosing(xml) {
+ 	return xml.replace(/<g\b([^>]*?)\s*\/>/g, '<g$1></g>');
+ }
+ 
++/**
++ * 解析 `<defs>` 素材库形态 SVG 中的全部 `<g id="...">` 素材定义。
++ *
++ * @param {string} svgText - 包含 `<defs>` 的 SVG 源码文本。
++ * @returns {Record<string, { inner: string, attrs: string }>} 以素材 `id`（不含 `#`）为键的映射表。
++ * @throws {Error} 当 SVG 中缺失 `<defs>` 或 `<defs>` 内没有任何带 `id` 的 `<g>` 时抛出异常。
++ */
+ export function parseLibParts(svgText) {
+ 	const defs = stripComments(svgText).match(/<defs>([\s\S]*?)<\/defs>/i);
+ 	if (!defs) throw new Error('素材库 SVG 中找不到 <defs>');
+@@ -43,6 +112,14 @@ export function parseLibParts(svgText) {
+ 	return parts;
+ }
+ 
++/**
++ * 解析平铺形态（flat）SVG 中所有带 `data-part="#id"` 的素材块。
++ * 同名素材多次出现时保留首次解析到的内容。
++ *
++ * @param {string} flatText - 平铺形态的 SVG 源码文本。
++ * @returns {Record<string, { inner: string, attrs: string }>} 以素材 ID（已去除前导 `#`）为键的映射表。
++ * @throws {Error} 当文本中找不到任何有效的 `data-part` 素材块时抛出异常。
++ */
+ export function parseFlatParts(flatText) {
+ 	const body = normalizeSelfClosing(stripComments(flatText));
+ 	const parts = Object.create(null);
+@@ -58,6 +135,12 @@ export function parseFlatParts(flatText) {
+ 	return parts;
+ }
+ 
++/**
++ * 解析平铺形态 SVG 中所有携带 `data-layer` 的图层元信息，并按 `data-order` 升序排列。
++ *
++ * @param {string} flatText - 平铺形态的 SVG 源码文本。
++ * @returns {Array<{ id: string | null, order: number, part: string | null, variants: Record<string, string> | null, default: string | null, anchor: string | null, hit: string | null, transform: string }>} 排序后的图层元数据数组。
++ */
+ export function parseFlatLayers(flatText) {
+ 	const out = [];
+ 	const re = /<g\b([^>]*\bdata-layer="[^"]+"[^>]*)>/g;
+@@ -85,6 +168,16 @@ export function parseFlatLayers(flatText) {
+ 	return out;
+ }
+ 
++/**
++ * 将 `<defs>` 素材库形态的 SVG 展开为无 `<defs>`、无 `<use>` 的平铺可编辑 SVG。
++ * 图层顺序、画布尺寸与初始 `transform` 均依据 `image.json` 决定。
++ *
++ * @param {string} svgText - `<defs>` 素材库形态的 SVG 源码。
++ * @param {{ layers: Array<{ id: string, part: string, default?: string, transform?: string }>, canvas?: { width: number, height: number, viewBox: string } }} image - 角色 `image.json` 数据对象。
++ * @param {{ background?: string }} [opt={}] - 转换选项，可自定义预览背景色（默认 `#eef1f6`）。
++ * @returns {string} 生成的平铺形态完整 SVG 文本。
++ * @throws {Error} 当 `image.layers` 为空或某层引用的素材在 `<defs>` 中不存在时抛出异常。
++ */
+ export function libToFlat(svgText, image, opt = {}) {
+ 	if (!image?.layers?.length) {
+ 		throw new Error('libToFlat 需要 image.json 的 layers 来决定平铺层序');
+@@ -121,11 +214,26 @@ export function libToFlat(svgText, image, opt = {}) {
+ 	].join('\n');
+ }
+ 
++/**
++ * 为多行文本的每一行添加固定数量的空格缩进，用于美化生成的 SVG 源码。
++ *
++ * @param {string} text - 待缩进文本。
++ * @param {number} n - 每行前置空格数。
++ * @returns {string} 缩进后的文本。
++ */
+ function indent(text, n) {
+ 	const pad = ' '.repeat(n);
+ 	return String(text).split('\n').map((l) => pad + l).join('\n');
+ }
+ 
++/**
++ * 将平铺形态（flat）SVG 逆向收敛回 `<defs>` 素材库 + `<use>` 预览形态。
++ * 会自动剥离各素材 `<g>` 上的临时编辑属性（`data-part`、`data-variant`、`visibility`、`id`）。
++ *
++ * @param {string} flatText - 平铺形态 SVG 源码文本。
++ * @param {{ viewBox?: string, width?: number, height?: number, background?: string }} [meta={}] - 可选画布与预览背景覆写参数，缺省时从原 `<svg>` 根节点推导。
++ * @returns {{ svg: string, parts: Record<string, { inner: string, attrs: string }>, layers: Array<Object> }} 转换得到的库形态 SVG 文本以及解析出的素材与图层表。
++ */
+ export function flatToLib(flatText, meta = {}) {
+ 	const parts = parseFlatParts(flatText);
+ 	const layers = parseFlatLayers(flatText);
+@@ -176,6 +284,13 @@ export function flatToLib(flatText, meta = {}) {
+ 	return { svg, parts, layers };
+ }
+ 
++/**
++ * 提取 `<defs>` 库形态 SVG 中的全部素材 ID 并按字典序返回。
++ * 常用于验证 `libToFlat` → `flatToLib` 往返转换前后素材集合是否一致。
++ *
++ * @param {string} svgText - 库形态 SVG 源码文本。
++ * @returns {string[]} 排序后的素材 ID 列表（不含 `#`）。
++ */
+ export function roundTripIds(svgText) {
+ 	return Object.keys(parseLibParts(svgText)).sort();
+ }
+\ No newline at end of file

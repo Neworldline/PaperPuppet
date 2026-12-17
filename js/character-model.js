@@ -613,8 +613,8 @@ export class CharacterModel {
 		if (this.appConfig) this.appConfig.ignore_mouse = this._ignoreMouse;
 		if (this._ignoreMouse) {
 			this._pendingTap = null;
-			if (this.actions?.dragActiveName) {
-				this.actions.end(this.actions.dragActiveName, { t: this._nowT() });
+			if (this.actions?.dragName) {
+				this.actions.end(this.actions.dragName, { t: this._nowT() });
 			}
 		}
 		return this._ignoreMouse;
@@ -733,7 +733,7 @@ export class CharacterModel {
 	_emitTap(payload) {
 		this._emit('tap', payload);
 		if (payload.expressionHandled) return;
-		if (!this.tapExpression || this.actions.dragActiveName) return;
+		if (!this.tapExpression || this.actions.dragName) return;
 		const spec = this._tapPoolFor(payload);
 		if (!spec) return;
 		const known = this._expressionPresets || {};
