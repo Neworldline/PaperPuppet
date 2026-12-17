@@ -1,0 +1,230 @@
+{
+  "$schema": "SOPP/skeleton@1",
+  "description": "纸偶骨骼：关节点（pivot）显式声明，与素材锚点彻底分离；绘制顺序归 layout.json 的 order，与骨骼定义解耦。",
+  "$comment": "本文件是骨骼定义（pivot / 分组 / 层归属 / 层字段覆盖）的唯一权威；manifest.json 只给出路径，不内联骨骼数据；与 image.json / layout.json 冲突时，骨骼定义以本文件为准；绘制顺序不属于骨骼定义，一律由 layout.order 决定。",
+  "priority": {
+    "over": [
+      "manifest.json",
+      "layout.json",
+      "image.json"
+    ],
+    "rules": {
+      "bones[].pivot": "唯一旋转中心来源，含义是「父骨骼局部坐标系中的关节点」。绝不使用 image.layers[].anchor 或 layout.bindings[].anchor 推导——那是「旋转中心绑定元素」错误。",
+      "bones[].layers": "层 → 骨骼归属。未在骨骼 json 点名的层自动挂 root。",
+      "layerOverrides": "覆盖 image.json / layout.json 同名的 transform / anchor 字段。",
+      "groups": "分组定义，供前端批量旋转 / 翻转使用。",
+      "manifest.files.skeleton": "仅作为路径指针；manifest 中若出现任何骨骼内联字段，一律忽略。"
+    }
+  },
+  "canvas": {
+    "width": 400,
+    "height": 600
+  },
+  "$canvasComment": "所有骨骼初始姿态为中性，因此每条骨骼的局部坐标系在初始时与 400×600 画布重合，pivot 可直接写画布坐标。父骨骼旋转后子坐标系自动跟随，无需重算。",
+  "bones": [
+    {
+      "id": "root",
+      "parent": null,
+      "label": "整体",
+      "pivot": [
+        200,
+        300
+      ],
+      "$pivotComment": "画布中心。flipX 等价于整幅画布的水平镜像。",
+      "layers": []
+    },
+    {
+      "id": "pelvis",
+      "parent": "root",
+      "label": "胯 / 下半身",
+      "pivot": [
+        200,
+        420
+      ],
+      "$pivotComment": "裙 / 裤的腰线（skirt.place 顶边 y≈418.8、pants.place 顶边 y≈432.1）。",
+      "layers": [
+        "pants",
+        "skirt"
+      ]
+    },
+    {
+      "id": "leg-r",
+      "parent": "pelvis",
+      "label": "右腿",
+      "pivot": [
+        166.101,
+        421.282
+      ],
+      "$pivotComment": "髋关节：leg-right.place 顶边中心。注意不是 image.json 的 anchor [166.101, 524.782]（那是小腿几何中心）。",
+      "layers": [
+        "leg-right"
+      ]
+    },
+    {
+      "id": "leg-l",
+      "parent": "pelvis",
+      "label": "左腿",
+      "pivot": [
+        231.267,
+        421.796
+      ],
+      "layers": [
+        "leg-left"
+      ]
+    },
+    {
+      "id": "spine",
+      "parent": "pelvis",
+      "label": "腰 / 上身",
+      "pivot": [
+        200,
+        300
+      ],
+      "$pivotComment": "肩线附近：clothes.place 顶边 y≈272.4、arm-*.place 顶边 y=294。上半身前倾绕这里转。",
+      "layers": [
+        "clothes",
+        "neck",
+        "hit-body",
+        "coat"
+      ]
+    },
+    {
+      "id": "heads",
+      "parent": "spine",
+      "label": "头 / 颈",
+      "pivot": [
+        190,
+        272
+      ],
+      "$pivotComment": "★ 颈点：head.place 底边 y=75+197=272，neck.place 顶边 y≈239.7。★ 刻意不等于 image.json 里 head.anchor [190, 173.5]（头的几何中心）——旋转中心绑在元素上，点头就变成整颗头原地打转，而不是绕脖子摆动。这是本文件最重要的一条。",
+      "layers": [
+        "head",
+        "eye-white",
+        "eye-brow",
+        "eye-pupil",
+        "eye-glow",
+        "eye-closed",
+        "mouth",
+        "face-flush",
+        "blush",
+        "hit-head",
+        "hit-mouth"
+      ]
+    },
+    {
+      "id": "hair",
+      "parent": "heads",
+      "label": "头发",
+      "pivot": [
+        190,
+        110
+      ],
+      "$pivotComment": "发旋：hair-outer.place 顶边 y≈43.9、hair-bang.place 顶边 y≈70.3。作为 head 的子骨骼，点头时整头头发自动跟随；单独转它可做甩发。",
+      "layers": [
+        "hair-back",
+        "hair-outer",
+        "hair-bang",
+        "hair-highlight",
+        "hair-tip-left",
+        "hair-tip-right",
+        "hair-side",
+        "hair-ornament"
+      ]
+    },
+    {
+      "id": "arm-r",
+      "parent": "spine",
+      "label": "右臂",
+      "pivot": [
+        116.25,
+        300
+      ],
+      "$pivotComment": "右肩：arm-right.place 顶边 x≈54.5~178、y=294，取肩点而非 image.json 的 anchor [116.25, 383]（小臂中部）。",
+      "layers": [
+        "arm-right"
+      ]
+    },
+    {
+      "id": "arm-l",
+      "parent": "spine",
+      "label": "左臂",
+      "pivot": [
+        278.5,
+        300
+      ],
+      "layers": [
+        "arm-left"
+      ]
+    }
+  ],
+  "$bonesComment": "coat / hair-ornament 来自 layout.bindings（默认隐藏、由 setEmotion 补建），image.json 里没有对应层；骨骼 json 仍为它们预置归属，补建时自动带上骨骼矩阵；绘制顺序由 layout.order 决定，未列者补到末尾。",
+  "groups": {
+    "all": {
+      "label": "整体镜像 / 翻转",
+      "mode": "rigid",
+      "bones": [
+        "root"
+      ],
+      "pivot": [
+        200,
+        300
+      ]
+    },
+    "upperBody": {
+      "label": "上半身整体前倾",
+      "mode": "rigid",
+      "bones": [
+        "spine"
+      ],
+      "pivot": [
+        200,
+        420
+      ],
+      "$comment": "rigid：spine 及其整支子树（head / hair / 双臂）一起绕腰点转，腿不受影响。"
+    },
+    "head_group": {
+      "label": "头 + 头发",
+      "mode": "each",
+      "bones": [
+        "heads"
+      ],
+      "$comment": "只列父骨骼即可：hair 是 head 的子骨骼，会自动跟随。若把 hair 也写进来，each 模式下会再叠一次同角度旋转（想做甩发加倍效果时才这么写）。"
+    },
+    "arms": {
+      "label": "双臂",
+      "mode": "each",
+      "bones": [
+        "arm-r",
+        "arm-l"
+      ],
+      "$comment": "each：两条手臂各自绕自己的肩膀转，不会变成绕同一个点公转。"
+    },
+    "legs": {
+      "label": "双腿",
+      "mode": "each",
+      "bones": [
+        "leg-r",
+        "leg-l"
+      ]
+    },
+    "face": {
+      "label": "面部",
+      "mode": "each",
+      "bones": [
+        "heads"
+      ]
+    }
+  },
+  "$groupsComment": "mode=each 批量下发给成员骨骼（各自 pivot）；mode=rigid 用统一父矩阵带整支子树（组 pivot）。前端 setGroupRotation / flipGroupX 对两种语义都生效。",
+  "layerOverrides": {
+    "eye-closed": {
+      "anchor": [
+        190,
+        198
+      ],
+      "$comment": "image.json 里该层 anchor 为 [-28.833, 11.443]（画纸外的异常值），骨骼 json 在此修正为眼眶中心。此项演示优先级：与 image.json / layout.json 冲突时以骨骼 json 为准；transform 未写则不覆盖。"
+    }
+  },
+  "initialPose": {},
+  "$initialPoseComment": "留空表示全部骨骼为中性姿态；也可写 {\"bones\": {\"head\": {\"rotation\": -3}}, \"groups\": {...}} 作为开场姿态。"
+}

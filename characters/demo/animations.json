@@ -1,0 +1,330 @@
+{
+  "$schema": "SOPP/animations@1",
+  "description": "眨眼由 animations.blink 的花名册 + 眼别分组 + open/closed 名单驱动；expressions 为 setEmotion 层覆盖表；clips 为帧动画；gaze.json 只提供逐帧平移参数，不干涉显隐与素材。",
+  "blink": {
+    "$schema": "SOPP/blink@3",
+    "enabled": true,
+    "timing": {
+      "intervalMs": 3000,
+      "closeMs": 130,
+      "doubleBlinkChance": 0.18,
+      "doubleBlinkGapMs": 190
+    },
+    "elements": [
+      {
+        "id": "eye-white",
+        "eye": "both"
+      },
+      {
+        "id": "eye-brow",
+        "eye": "both"
+      },
+      {
+        "id": "eye-pupil",
+        "eye": "both"
+      },
+      {
+        "id": "eye-glow",
+        "eye": "both"
+      },
+      {
+        "id": "eye-closed",
+        "eye": "both"
+      }
+    ],
+    "eyes": {
+      "both": {
+        "$label": "双眼",
+        "open": [
+          "eye-white",
+          "eye-brow",
+          "eye-pupil",
+          "eye-glow"
+        ],
+        "closed": [
+          "eye-closed"
+        ]
+      }
+    }
+  },
+  "clips": {
+    "hairTipSwing": {
+      "timing": {
+        "mode": "loop",
+        "periodMs": 2500,
+        "easing": "linear",
+        "wave": "cosine",
+        "phase": 0.0
+      },
+      "keyframes": {
+        "hair-tip-left": [
+          {
+            "at": 0.0,
+            "rotation": 0
+          },
+          {
+            "at": 1.0,
+            "rotation": -3
+          }
+        ],
+        "hair-tip-right": [
+          {
+            "at": 0.0,
+            "rotation": 0
+          },
+          {
+            "at": 1.0,
+            "rotation": -3
+          }
+        ],
+        "hair-side": [
+          {
+            "at": 0.0,
+            "rotation": 0
+          },
+          {
+            "at": 1.0,
+            "rotation": -3
+          }
+        ]
+      },
+      "comment": "发梢三者（发梢右 / 发梢左 / 侧发，按画面从左到右）：0°→-3°→0°，2.5 秒一个周期，余弦脉冲在两端速度为 0"
+    },
+    "hairBackSway": {
+      "timing": {
+        "mode": "loop",
+        "periodMs": 2500,
+        "easing": "linear",
+        "wave": "cosine",
+        "phase": 0.0
+      },
+      "keyframes": {
+        "hair-back": [
+          {
+            "at": 0.0,
+            "rotation": -3
+          },
+          {
+            "at": 1.0,
+            "rotation": 0
+          }
+        ]
+      },
+      "comment": "后部头发与发饰：与发梢同幅度、同周期、同平滑起停，旋转中心取各自方框几何中心"
+    },
+    "pat-head_dx_1": {
+      "timing": {
+        "mode": "input",
+        "from": "dx",
+        "clamp": [
+          -1,
+          1
+        ],
+        "easing": "linear"
+      },
+      "keyframes": {
+        "hair-tip-right": [
+          {
+            "at": -1,
+            "rotation": -4
+          },
+          {
+            "at": 0,
+            "rotation": 0
+          },
+          {
+            "at": 1,
+            "rotation": 4
+          }
+        ],
+        "hair-tip-left": [
+          {
+            "at": -1,
+            "rotation": -4
+          },
+          {
+            "at": 0,
+            "rotation": 0
+          },
+          {
+            "at": 1,
+            "rotation": 4
+          }
+        ],
+        "hair-side": [
+          {
+            "at": -1,
+            "rotation": -2.5
+          },
+          {
+            "at": 0,
+            "rotation": 0.0
+          },
+          {
+            "at": 1,
+            "rotation": 2.5
+          }
+        ],
+        "hair-outer": [
+          {
+            "at": -1,
+            "rotation": -1.2
+          },
+          {
+            "at": 0,
+            "rotation": 0.0
+          },
+          {
+            "at": 1,
+            "rotation": 1.2
+          }
+        ]
+      }
+    },
+    "nodClip": {
+      "timing": {
+        "mode": "once",
+        "durationMs": 700,
+        "easing": "smooth"
+      },
+      "keyframes": {
+        "heads": [
+          {
+            "at": 0,
+            "rotation": 0
+          },
+          {
+            "at": 0.5,
+            "rotation": 9
+          },
+          {
+            "at": 1,
+            "rotation": 0
+          }
+        ]
+      }
+    },
+    "turn-aroundClip": {
+      "timing": {
+        "mode": "once",
+        "durationMs": 900,
+        "easing": "smooth"
+      },
+      "keyframes": {
+        "all": [
+          {
+            "at": 0,
+            "scaleX": 1
+          },
+          {
+            "at": 0.6,
+            "scaleX": 0
+          },
+          {
+            "at": 1,
+            "scaleX": -1
+          }
+        ]
+      }
+    }
+  },
+  "expressions": {
+    "normal": {
+      "$label": "平常",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "normal"
+    },
+    "numb": {
+      "$label": "无神",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "eye-pupil": "numb",
+      "mouth": "surprised"
+    },
+    "smile": {
+      "$label": "微笑",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "smile"
+    },
+    "surprised": {
+      "$label": "惊讶",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "surprised"
+    },
+    "doubt": {
+      "$label": "疑惑",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "doubt"
+    },
+    "angry": {
+      "$label": "生气",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "angry"
+    },
+    "eat": {
+      "$label": "吃东西",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "eat"
+    },
+    "happy": {
+      "$label": "心花怒放",
+      "face-flush": false,
+      "blush": true,
+      "eye-glow": false,
+      "mouth": "smile"
+    },
+    "dizzy": {
+      "$label": "发晕",
+      "$comment": "瞳层自带 dizzy 变体（#eye-dizzy），由 layout.bindings 的 variants 提供",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "eye-pupil": "dizzy",
+      "mouth": "surprised"
+    },
+    "shy": {
+      "$label": "害羞",
+      "$comment": "配置级害羞：睁眼 + 笑口，脸红由 face-flush 层覆盖表点亮，切回其它表情自动收回",
+      "face-flush": true,
+      "blush": false,
+      "eye-glow": false,
+      "mouth": "surprised"
+    },
+    "enjoy": {
+      "$label": "享受",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": false,
+      "eye-white": false,
+      "eye-brow": false,
+      "eye-pupil": false,
+      "eye-closed": true,
+      "mouth": "smile"
+    },
+    "glow": {
+      "$label": "眼光光",
+      "face-flush": false,
+      "blush": false,
+      "eye-glow": true,
+      "mouth": "smile"
+    }
+  },
+  "initialExpression": "normal",
+  "play": [
+    "hairTipSwing",
+    "hairBackSway"
+  ]
+}

@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+	<meta charset="UTF-8"/>
+	<meta name="viewport" content="width=device-width, initial-scale=1"/>
+	<title>Zílk entikár fur SOPP</title>
+	<link rel="icon" href="data:,">
+	<!--给页面“其他内容”-->
+	<style>
+		#paper {
+			max-width: 210mm;
+		}
+
+		#sopp_ni_html_element {
+			max-width: 300px;
+		}
+
+		/* 窄屏中隐藏 */
+		@media screen and (max-width: 640px) {
+			#sopp_ni_html_element {
+				display: none;
+			}
+		}
+	</style>
+
+	<!--给页面内嵌模型-->
+	<style>
+		#sopp_app {
+			position: fixed;
+			top: 81px;
+			min-height: 480px;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			overflow: hidden;
+			width: 200px;
+			right: 0;
+			user-select: none;
+		}
+
+		#sopp_stage {
+			display: block;
+			height: inherit;
+			width: auto;
+			aspect-ratio: 2 / 3;
+			cursor: grab;
+			touch-action: manipulation;
+			-webkit-tap-highlight-color: transparent;
+			user-select: none;
+		}
+
+		#sopp_action_buttons {
+			position: fixed;
+			right: 24px;
+			bottom: 24px;
+			display: flex;
+			flex-direction: row;
+			align-items: flex-end;
+			gap: 10px;
+			z-index: 20;
+		}
+
+
+		#sopp_schedule_overlay {
+			position: fixed;
+			inset: 0;
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			justify-content: center;
+			gap: 12px;
+			padding: 24px;
+			box-sizing: border-box;
+			background: #2b2b40;
+			color: #ffffff;
+			text-align: center;
+			z-index: 15;
+		}
+
+		#sopp_schedule_overlay[hidden] {
+			display: none;
+		}
+
+		#sopp_schedule_overlay[data-behavior="summon"] {
+			cursor: pointer;
+		}
+
+		#sopp_schedule_overlay[data-behavior="ignore"] {
+			cursor: default;
+		}
+
+		#sopp_schedule_overlay .sopp_schedule_hint {
+			font-size: 12px;
+			opacity: .58;
+			letter-spacing: 1px;
+			border-top: 1px solid rgba(255, 255, 255, .25);
+			padding-top: 8px;
+			margin-top: 4px;
+		}
+
+		#sopp_schedule_overlay img {
+			display: block;
+			max-height: 70vh;
+			max-width: min(80vw, 400px);
+			height: auto;
+			width: auto;
+		}
+
+		#sopp_schedule_overlay .sopp_schedule_text {
+			margin: 0;
+			white-space: pre-line;
+			font-size: 20px;
+			line-height: 1.7;
+			letter-spacing: 2px;
+		}
+
+		#sopp_schedule_overlay .sopp_schedule_caption {
+			font-size: 13px;
+			opacity: 0.72;
+			letter-spacing: 1px;
+		}
+
+		div.sopp_tooltip_error {
+			position: fixed;
+			left: 50%;
+			top: 16px;
+			transform: translateX(-50%);
+			padding: 10px 16px;
+			background: #ffffff;
+			color: #2f2735;
+			border: 2px solid #2f2735;
+			border-radius: 10px;
+			font: 13px/1.6;
+			z-index: 99;
+		}
+
+		div.sopp_dialogue_bubble {
+			position: absolute;
+			left: 50%;
+			top: 6%;
+			transform: translateX(-50%) translateY(6px);
+			max-width: min(76%, 340px);
+			padding: 12px 18px 12px 16px;
+			box-sizing: border-box;
+			background: #ffffff;
+			color: #2f2735;
+			border: 2px solid #2f2735;
+			border-radius: 14px;
+			font: 15px/1.7;
+			letter-spacing: 0.5px;
+			text-align: left;
+			opacity: 0;
+			visibility: hidden;
+			transition: opacity .22s ease, transform .22s ease;
+			z-index: 10
+		}
+
+		div.sopp_dialogue-nameplate {
+			display: inline-block;
+			margin: 0 0 6px;
+			padding: 1px 10px;
+			color: #ffffff;
+			border-radius: 999px;
+			font-size: 12px;
+			line-height: 1.6;
+			letter-spacing: 1px;
+			vertical-align: middle
+		}
+
+		.sopp_dialogue_bubble {
+			visibility: hidden;
+			opacity: 0;
+			transform: translateX(-50%) translateY(6px);
+			transition: opacity .2s ease, transform .2s ease;
+			box-shadow: 4px 4px 0 var(--sopp_accent, #443399);
+		}
+
+		.sopp_dialogue_bubble.sopp_dialogue_visible {
+			opacity: 1;
+			transform: translateX(-50%) translateY(0);
+		}
+
+		.sopp_dialogue_nameplate {
+			background: var(--sopp_accent, #443399);
+			color: #ffffff;
+			padding: 0 6px;
+			border-radius: 3px;
+		}
+
+		.sopp_dialogue_tail {
+			position: absolute;
+			bottom: -10px;
+			left: 50%;
+			transform: translateX(-50%) rotate(45deg);
+			width: 14px;
+			height: 14px;
+			background: #ffffff;
+			border-right: 2px solid #2f2735;
+			border-bottom: 2px solid #2f2735;
+		}
+
+		.sopp_schedule_text {
+			margin: 0 0 8px;
+			font-size: 20px;
+			line-height: 1.5;
+			white-space: pre-line;
+		}
+
+		.sopp_schedule_caption {
+			display: inline-block;
+			cursor: pointer;
+			font-size: 13px;
+			opacity: .8;
+		}
+	</style>
+</head>
+
+<body>
+	<div id="sopp_ni_html_element">
+		<div id="sopp_app">
+			<svg id="sopp_stage" xmlns="http://www.w3.org/2000/svg" aria-label="角色立绘"></svg>
+		</div>
+		<div id="sopp_schedule_overlay" hidden></div>
+		<div id="sopp_action_buttons"></div>
+		<script type="module" src="./js/app.js"></script>
+		<script>
+			const sopp_config = {
+				model: "maneki-neko-girl-zyl"
+			}
+		</script>
+	</div>
+	<div id="paper">
+		<h1>嵌入页面演示</h1>
+		<p>SOPP (Sakarwei Open Paper Puppet) 是一个虚拟形象呈现工具，由纸偶和皮影戏启发。旨在提供一种相对简单的办法，在电脑中呈现虚拟形象。</p>
+		<p><i>提示：根据 CSS 设置，当屏幕宽度&gt;640px时，角色才会出现。</i></p>
+		<details>
+			<summary>HTML/JS相关原始码</summary>
+			本页面使用的嵌入模型相关原始码：<br />
+<textarea style="width: 100%;min-height:9em;resize:vertical;">
+	&lt;div id="sopp_ni_html_element"&gt;
+	&lt;div id="sopp_app"&gt;
+		&lt;svg id="sopp_stage" xmlns="http://www.w3.org/2000/svg" aria-label="角色立绘"&gt;&lt;/svg&gt;
+	&lt;/div&gt;
+	&lt;div id="sopp_schedule_overlay" hidden&gt;&lt;/div&gt;&lt;div id="sopp_action_buttons"&gt;&lt;/div&gt;
+	&lt;script type="module" src="./js/app.js"&gt;&lt;/script&gt;
+	&lt;script&gt;
+		const sopp_config={
+			model: "maneki-neko-girl-zyl"
+		}
+	&lt;/script&gt;
+	&lt;/div&gt;
+</textarea>
+
+			为了保证角色模型可以“以正常的显示方法”呈现，请务必不要忘记 CSS 调整布局。
+		</details>
+
+		<p>HTML iushmra na RéctiJICs yaa Sakarwei.. Shiwg timrtteuá bucogols. 祝好。</p>
+	</div>
+</body>
+
+</html>

@@ -1,0 +1,215 @@
+{
+	"$schema": "SOPP/animations@1",
+	"blink": {
+		"$schema": "SOPP/blink@3",
+		"enabled": true,
+		"timing": {
+			"intervalMs": 3000,
+			"closeMs": 130,
+			"doubleBlinkChance": 0.18,
+			"doubleBlinkGapMs": 190
+		},
+		"elements": [
+			{"id": "eye-white","eye": "both"},
+			{"id": "eye-brow","eye": "both"},
+			{"id": "eye-pupil","eye": "both"},
+			{"id": "brow-laugh","eye": "both"}
+		],
+		"eyes": {
+			"both": {
+				"$label": "双眼",
+				"open": ["eye-brow","eye-white","eye-pupil"],
+				"closed": ["brow-laugh"]
+			}
+		}
+	},
+	"clips": {
+		"tail": {
+			"comment": "尾巴",
+			"timing": {
+				"mode": "loop",
+				"periodMs": 2500,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"tail": [
+					{"at": 0.0,"relative_position": [-3,3]},
+					{"at": 1.0,"relative_position": [3,0]}
+				]
+			}
+		},
+		"hairTipSwing": {
+			"comment": "发梢",
+			"timing": {
+				"mode": "loop",
+				"periodMs": 2500,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"hair-tip-left": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [1,0]}
+				],
+				"hair-tip-right": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [1,0]}
+				],
+				"hair-side": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [1,0]}
+				]
+			}
+		},
+		"hairBackSway": {
+			"timing": {
+				"mode": "loop",
+				"periodMs": 4000,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"hair-back": [
+					{"at": 0.0,"rotation": -2},
+					{"at": 1.0,"rotation": 2}
+				]
+			},
+			"comment": "我是注释。"
+		},
+		"招财": {
+			"timing": {
+				"mode": "loop",
+				"periodMs": 1200,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"beckon-fist": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [-3,20]}
+				]
+			}
+		},
+		"刘海": {
+			"timing": {
+				"mode": "loop",
+				"periodMs": 2500,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"hair-bang": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [-3,0]}
+				]
+			}
+		},
+		"耳朵动起来（右耳）": {
+			"timing": {
+				"mode": "loop",
+				"periodMs": 2500,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"cat-ear-left": [
+					{"at": 0.0,"relative_position": [0,0]},
+					{"at": 1.0,"relative_position": [-3,0]}
+				]
+			}
+		},
+		"耳朵动起来（左耳）": {
+			"timing": {
+				"mode": "loop",
+				"periodMs": 2500,
+				"easing": "linear",
+				"wave": "cosine",
+				"phase": 0.0
+			},
+			"keyframes": {
+				"cat-ear-right": [
+					{ "at": 0.0,"relative_position": [0,0] },
+					{ "at": 1.0, "relative_position": [-3,0] }
+				]
+			}
+		},
+		"patHeadDrag": {
+			"timing": { "mode":"input", "from":"dx", "clamp":[-1,1], "easing":"linear" },
+			"keyframes": {
+				"hair-tip-right": [{ "at":-1,"rotation":-4 },{ "at":0,"rotation":0 },{ "at":1,"rotation":4 }],
+				"hair-tip-left":  [{ "at":-1,"rotation":-4 },{ "at":0,"rotation":0 },{ "at":1,"rotation":4 }],
+				"hair-side":      [{ "at":-1,"rotation":-2.5 },{ "at":0,"rotation":0 },{ "at":1,"rotation":2.5 }],
+				"hair-outer":     [{ "at":-1,"rotation":-1.2 },{ "at":0,"rotation":0 },{ "at":1,"rotation":1.2 }]
+			}
+		},
+
+		"pat-head_press": {
+			"timing": {
+				"mode": "input",
+				"from": "press",
+				"clamp": [-1,1],
+				"easing": "linear"
+			},
+			"keyframes": {
+				"hair-bang": [
+					{"at": -1,"relative_position": [0,-2]},
+					{"at": 0,"relative_position": [0,0]},
+					{"at": 1,"relative_position": [0,2]}
+				]
+			}
+		}
+	},
+	"expressions": {
+		"normal": {
+			"$label": "默认",
+			"blush": false
+		},
+		"smile": {
+			"$label": "微笑",
+			"blush": false,
+			"mouth": "smile"
+		},
+		"enjoy": {
+			"$label": "享受",
+			"blush": false,
+			"eye-brow": "laugh",
+			"eye-white": false,
+			"eye-pupil": false,
+			"mouth": "laugh"
+		},
+		"happy": {
+			"$label": "享受",
+			"blush": false,
+			"eye-brow": "laugh",
+			"eye-white": false,
+			"eye-pupil": false,
+			"mouth": "laugh"
+		},
+		"lucky_money": {
+			"$label": "想要红包",
+			"blush": true,
+			"eye-brow": "laugh",
+			"eye-white": false,
+			"eye-pupil": false,
+			"mouth": "tongue"
+		}
+	},
+	"initialExpression": "normal",
+	"play": [
+		"tail",
+		"hairTipSwing",
+		"hairBackSway",
+		"righthand",
+		"招财",
+		"刘海",
+		"耳朵动起来（右耳）",
+		"耳朵动起来（左耳）"
+	]
+}

@@ -1,0 +1,35 @@
+{
+	"$schema": "SOPP/config@1",
+	"description": "DEMO NUR!。下面的 model 可以换为角色 ID，比如\"maneki-neko-girl-zyl\"，或置空显示默认角色",
+	"model": null,
+	"size": [400, 600],
+	"ignore_mouse": false,
+	"render": {
+		"mode": "png"
+	},
+	"gaze": {
+		"enabled": true,
+		"mode": "mouse"
+	},
+	"dialogue": {
+		"lineOrder": "shuffle",
+		"speak": true,
+		"enable_bbcode": true,
+		"buttons": {
+			"close": { "text": "关闭" },
+			"hide": { "text": "隐藏" },
+			"next": { "text": "下一步" },
+			"prev": { "text": "上一步" }
+		}
+	},
+	"actions": {
+		"enabled": true
+	},
+	"skeleton": {
+		"enabled": true
+	},
+	"schedule": {
+		"enabled": true,
+		"pollMs": 60000
+	}
+}

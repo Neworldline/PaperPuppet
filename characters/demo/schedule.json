@@ -1,0 +1,108 @@
+{
+	"$schema": "SOPP/schedule@1",
+	"description": "定时任务。when 支持时间 / 星期 / 日期三类条件（可组合）；规则按数组顺序取第一条命中的。点击替身贴图可选 ignore（忽略）或 summon（召唤角色回来）。",
+	"timezone": "Asia/Shanghai",
+	"onClick": "ignore",
+	"summon": {
+		"expression": "happy",
+		"comment": "召唤时角色重新出现并切到 happy；N秒后自动回到替身画面"
+	},
+	"default": {
+		"note": "其余时间正常显示角色"
+	},
+	"rules": [
+		{
+			"id": "newyear",
+			"label": "新年",
+			"when": {
+				"date": "01-01"
+			},
+			"action": {
+				"text": "今天元旦！",
+				"caption": "新年快乐！",
+				"onClick": "summon",
+				"hint": "点击召唤角色。"
+			},
+			"dialogue": {
+				"mode": "mix",
+				"lines": {
+					"general": [
+						{ "content": ["新年快乐","利是兜来！"], "emotion": "happy" }
+					]
+				}
+			}
+		},
+		{
+			"id": "demo_birthday",
+			"label": "Demo生日",
+			"when": {
+				"date": "11-28",
+				"from": "19:00",
+				"to": "21:00"
+			},
+			"action": {
+				"text": "祝我生日快乐",
+				"caption": "祝Demo",
+				"onClick": "summon",
+				"hint": "-"
+			},
+			"dialogue": {
+				"mode":"mix",
+				"lines": {
+					"general": [
+						{"content":["问我许愿了吗？","我当然许愿了！嘿嘿"],"emotion":["enjoy"],"holdSeconds":[3,6]}
+					]
+				}
+			}
+		},
+		{
+			"id": "morning_veryealy",
+			"label": "大清早",
+			"when": {
+				"from": "07:10",
+				"to": "07:25"
+			},
+			"dialogue": {
+				"mode":"mix",
+				"lines": {
+					"general": [
+						{"content":["早上好哦！"],"emotion":["happy"]}
+					]
+				}
+			}
+		},
+		{
+			"id": "morning",
+			"label": "早晨",
+			"when": {
+				"from": "08:10",
+				"to": "11:20"
+			},
+			"dialogue": {
+				"mode":"mix",
+				"lines": {
+					"general": [
+						{"content":"早安{user}，今天也是充满变数的一天呢～","emotion":["happy","glow"]},
+						{"content":["记得吃早餐，记得多喝水","好身体才能创造价值。"],"emotion":["smile"]}
+					]
+				}
+			}
+		},
+		{
+			"id": "sleep",
+			"label": "睡觉中",
+			"when": {
+				"from": "23:00",
+				"to": "07:00"
+			},
+			"action": {
+				"art": "changeme_to_an_vaild_png",
+				"text": "角色睡觉中…",
+				"caption": "每晚 23:00 – 次日 07:00",
+				"onClick": "ignore",
+				"hint": "你也早点休息哦！"
+			}
+		}
+	],
+	"note": "日期条件：date(MM-DD / YYYY-MM-DD) / dates[] / fromDate+toDate(支持跨年) / months[]；可与 from+to、at+durationMin、days[] 组合。无时间字段即全天。"
+}

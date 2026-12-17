@@ -1,0 +1,101 @@
+{
+	"$schema": "SOPP/persona@1",
+	"description": "soiotte ``welcoming cat girl'' iushm cy shujakárra von Hana.",
+	"$comment": "演示内容：虚拟形象招财",
+	"id": "manimaneki-neko-girl-zyl",
+	"name": "招财喵",
+	"bubble": {
+		"showNameplate": true,
+		"accent": "#ff6666",
+		"charMs": -1,
+		"holdMs": 3000
+	},
+	"variables": {"user": "使用者"},
+	"lines": {
+		"general": [
+			{"content":"欢迎光临！","emotion":["happy","normal"]},
+			{"content":"招财进宝！","emotion":["happy","normal"]},
+			{"content":"Welcome!","emotion":["happy","normal"]},
+			{"content":"Tibuconá!","emotion":["happy","normal"]},
+			{"content":"我想要红包！","emotion":"lucky_money"}
+		]
+	},
+	"triggers": {
+		"tap:click": {
+			"label": "点击角色",
+			"pool": "general"
+		}
+	},
+	"specialDays": [
+		{
+			"id": "newyear",
+			"label": "元旦（date，无时间字段=全天）",
+			"when": {
+				"date": "01-01"
+			},
+			"priority": 10,
+			"mode": "mix",
+			"emotion": "happy",
+			"emotionMode": "random",
+			"variables": {
+				"festival": "元旦"
+			},
+			"triggers": {
+				"tap:head": {
+					"label": "元旦·点头",
+					"pool": "general"
+				}
+			},
+			"lines": {
+				"general": [
+					{
+						"content": "{festival}快乐，{user}！",
+						"emotion": "happy"
+					}
+				]
+			}
+		},
+		{
+			"id": "springfestival2027",
+			"when": {
+				"fromDate": "2027-02-05",
+				"toDate": "2027-02-20"
+			},
+			"priority": 10,
+			"mode": "mix",
+			"emotion": "happy",
+			"variables": {
+				"festival": "春节",
+				"festival_2": "新春"
+			},
+			"lines": {
+				"general": [
+					{"content": "{festival_2}快乐，{user}！","emotion": "happy"},
+					{"content": "祝你新年快乐","emotion": "happy"},
+					{"content": "财来！财来！","emotion": "happy"},
+					{"content": "新春佳节！新年快乐！","emotion": "happy"}
+				]
+			}
+		},
+		{
+			"id": "springfestival2027",
+			"when": {
+				"date": "2027-02-08"
+			},
+			"priority": 12,
+			"mode": "mix",
+			"emotion": "happy",
+			"variables": {
+				"festival": "春节",
+				"festival_2": "新春",
+				"festival_3": "年初三"
+			},
+			"lines": {
+				"general": [
+					{"content": ["恭喜发财！","利是兜来"],"emotion": "normal"},
+					{"content": ["恭喜发财！","利是兜来"],"emotion": "happy"}
+				]
+			}
+		}
+	]
+}

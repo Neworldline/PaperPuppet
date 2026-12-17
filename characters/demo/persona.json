@@ -1,0 +1,379 @@
+{
+  "$schema": "SOPP/persona@1",
+  "description": "【--AI生成】demo 角色台词全集。逐条覆盖 dialogue.js 的全部合法写法；可直接放进 characters/demo/ 使用。",
+  "$comment": "演示清单：① 纯字符串 / 省略 emotion = 不改表情；② --random 保留 ID = 强制全局随机；③ cycle = 全局轮播；④ emotion:null = 明确不动；⑤ 固定 ID / 随机池 / mode=random|cycle；⑥ content 数组分批 + emotion 数组逐段（可嵌随机池、null 不指定、null/空文本沉默段）；⑦ 对象覆盖 {$expression, 部件键}，$expression 也接受 --random；⑧ holdSeconds 单值 / 数组 / 0 / 负数（不自动推进，等外部 JS）/ 别名 seconds、durations；⑨ 模板变量 {user} {mood} {name} {id} {hobby} {trait} {expression} {expressionLabel} {region}；⑩ BBCode（需 config.dialogue.enable_bbcode=true）与 [container=] 槽位；⑪ long_interaction（供 sopp_applyContent / sopp_say 控制台预览上锁）；⑫ triggers 的 pool / indexBy / 动作名与 :end；⑬ specialDays 日期台词包（when / priority / mode / emotion / emotionMode / variables / triggers / lines）。 全局表情池 = animations.expressions 全量（app.js 传 Object.keys）。",
+  "id": "demo",
+  "name": "Demo",
+  "profile": {
+    "hobby": "看星星",
+    "trait": "好奇"
+  },
+  "bubble": {
+    "showNameplate": false,
+    "accent": "#0033cc",
+    "charMs": -1,
+    "holdMs": 3000
+  },
+  "variables": {
+    "user": "使用者",
+    "mood": "不错"
+  },
+  "lines": {
+    "general": [
+      "（纯字符串：表情不变。{user} 你好，我是 {name}（{id}），爱 {hobby}、性格 {trait}，今天心情 {mood}；当前表情 {expression} / {expressionLabel}，命中区 {region}。）",
+      {
+        "content": "（省略 emotion：不改表情；单段停留 4 秒）",
+        "holdSeconds": 4
+      },
+      {
+        "content": "（emotion:null：明确不动表情，与省略区分）",
+        "emotion": null
+      },
+      {
+        "content": "（--random 保留 ID：强制全局随机，尽量避开当前表情）",
+        "emotion": "--random"
+      },
+      {
+        "content": "（cycle 保留值：按全局表情顺序轮播下一个）",
+        "emotion": "cycle"
+      },
+      {
+        "content": "（固定表情 ID）",
+        "emotion": "happy"
+      },
+      {
+        "content": "（单段随机池，mode 缺省 random）",
+        "emotion": [
+          "normal",
+          "dizzy"
+        ]
+      },
+      {
+        "content": "（单段轮播池，mode=cycle，本句独立游标）",
+        "emotion": [
+          "normal",
+          "dizzy",
+          "glow"
+        ],
+        "mode": "cycle"
+      },
+      {
+        "content": [
+          "（逐段 1：固定 glow）",
+          "（逐段 2：本批自己的随机池）",
+          null,
+          "（逐段 4：沉默段之后继续）"
+        ],
+        "emotion": [
+          "glow",
+          [
+            "normal",
+            "dizzy"
+          ],
+          null,
+          "happy"
+        ],
+        "holdSeconds": [
+          3,
+          4,
+          2,
+          5
+        ]
+      },
+      {
+        "content": [
+          "（分批但整句共用一次全局随机：emotion 写字符串而不是数组）"
+        ],
+        "emotion": "--random",
+        "holdSeconds": [
+          3
+        ]
+      },
+      {
+        "content": [
+          "（逐段 + 每批独立随机池 + mode=cycle）",
+          "（第二批固定 glow）"
+        ],
+        "emotion": [
+          [
+            "normal",
+            "dizzy"
+          ],
+          "glow"
+        ],
+        "holdSeconds": [
+          3,
+          6
+        ],
+        "mode": "cycle"
+      },
+      {
+        "content": "（$expression 同时切命名表情，其余键是 image.json 的部件覆盖）",
+        "emotion": {
+          "$expression": "happy",
+          "mouth": "smile"
+        }
+      },
+      {
+        "content": "（$expression 为 --random 时先抽一个全局随机表情，部件覆盖原样保留）",
+        "emotion": {
+          "$expression": "--random",
+          "mouth": "surprised",
+          "eye-pupil": "numb"
+        }
+      },
+      {
+        "content": "（随机池里混 JSON 部件覆盖）",
+        "emotion": [
+          "happy",
+          {
+            "mouth": "smile",
+            "eye": "open"
+          }
+        ]
+      },
+      {
+        "content": [
+          "（负数 holdSeconds：该段不自动推进，等外部 JS 调 next / 新台词 / close）"
+        ],
+        "emotion": "doubt",
+        "holdSeconds": [
+          -1
+        ]
+      },
+      {
+        "content": "（0 秒 = 按默认 holdMs，也是合法写法）",
+        "emotion": "smile",
+        "holdSeconds": 0
+      },
+      {
+        "content": [
+          "（seconds 别名·第一段）",
+          "（seconds 别名·第二段）"
+        ],
+        "emotion": "shy",
+        "seconds": [
+          2,
+          3
+        ]
+      },
+      {
+        "content": "（BBCode + 容器槽位；需 config.dialogue.enable_bbcode=true，配合负数停留等外部 JS）[b]加粗[/b] [container=quest]",
+        "emotion": "glow",
+        "holdSeconds": [
+          -1
+        ]
+      },
+      {
+        "content": "（long_interaction：供 sopp_applyContent / sopp_say 控制台预览上锁，避免被点击冲掉）",
+        "emotion": "enjoy",
+        "long_interaction": true
+      },
+      {
+        "content": null,
+        "emotion": "surprised"
+      },
+      {
+        "content": "（durations 别名，单值广播到所有分段）",
+        "emotion": "angry",
+        "durations": 2
+      }
+    ],
+    "byExpression": {
+      "body": [
+        {
+          "content": "（按当前表情选子池：对象型池 + indexBy）",
+          "emotion": [
+            "dizzy",
+            "surprised",
+            {
+              "mouth": "surprised",
+              "eye-pupil": "numb"
+            }
+          ]
+        },
+        {
+          "content": "（对象型池第二条）",
+          "emotion": [
+            "dizzy",
+            "surprised",
+            {
+              "mouth": "surprised",
+              "eye-pupil": "numb"
+            }
+          ]
+        }
+      ],
+      "glow": [
+        {
+          "content": "（发光表情专用池）",
+          "emotion": [
+            "glow"
+          ]
+        }
+      ]
+    }
+  },
+  "triggers": {
+    "tap:head": {
+      "label": "点击头部",
+      "pool": "general",
+      "indexBy": "expression"
+    },
+    "tap:mouth": {
+      "label": "动嘴",
+      "pool": "byExpression.glow"
+    },
+    "tap:body": {
+      "label": "点击身体",
+      "pool": "byExpression.body"
+    }
+  },
+  "specialDays": [
+    {
+      "id": "newyear",
+      "label": "元旦（date，无时间字段=全天）",
+      "when": {
+        "date": "01-01"
+      },
+      "priority": 10,
+      "mode": "mix",
+      "emotion": "happy",
+      "emotionMode": "random",
+      "variables": {
+        "festival": "元旦"
+      },
+      "triggers": {
+        "tap:head": {
+          "label": "元旦·点头",
+          "pool": "general"
+        }
+      },
+      "lines": {
+        "general": [
+          {
+            "content": "{festival}快乐，{user}！",
+            "emotion": "happy"
+          }
+        ]
+      }
+    },
+    {
+      "id": "birthday",
+      "label": "生日（date + from/to + emotion:null）",
+      "when": {
+        "date": "11-28",
+        "from": "19:00",
+        "to": "21:00"
+      },
+      "priority": 20,
+      "mode": "prepend",
+      "emotion": null,
+      "emotionMode": "cycle",
+      "variables": {
+        "cake": "蛋糕"
+      },
+      "triggers": {
+        "tap:mouth": {
+          "label": "生日·动嘴",
+          "pool": "byExpression.glow"
+        }
+      },
+      "lines": {
+        "general": [
+          {
+            "content": [
+              "许愿了吗？",
+              "当然许了！还要吃 {cake}。"
+            ],
+            "emotion": [
+              "enjoy",
+              "smile"
+            ],
+            "holdSeconds": [
+              3,
+              6
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "winter",
+      "label": "冬季档（跨年区间 + months + days + 时段）",
+      "when": {
+        "fromDate": "12-20",
+        "toDate": "02-10",
+        "months": [
+          12,
+          1,
+          2
+        ],
+        "days": [
+          0,
+          6
+        ],
+        "from": "20:00",
+        "to": "23:00"
+      },
+      "priority": 1,
+      "mode": "append",
+      "emotion": "shy",
+      "emotionMode": "random",
+      "variables": {
+        "season": "冬"
+      },
+      "lines": {
+        "general": [
+          {
+            "content": "{season}夜里也陪着你，{user}",
+            "emotion": [
+              "shy",
+              "glow"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "anniversary",
+      "label": "纪念日（dates[] 多日期 + 全天 + 包级 --random）",
+      "when": {
+        "dates": [
+          "03-14",
+          "2026-12-08"
+        ],
+        "days": [
+          1,
+          2,
+          3,
+          5
+        ]
+      },
+      "priority": 50,
+      "mode": "override",
+      "emotion": "--random",
+      "emotionMode": "random",
+      "variables": {
+        "year": "2026"
+      },
+      "triggers": {
+        "tap:body": {
+          "label": "纪念日·身体",
+          "pool": "general"
+        }
+      },
+      "lines": {
+        "general": [
+          {
+            "content": "{year} 年的纪念日，{user} 也在呀",
+            "emotion": [
+              "happy",
+              "glow"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,824 @@
+[
+  {
+    "type": "group",
+    "name": "组合 12",
+    "children": [
+      {
+        "type": "layer",
+        "name": "猫尾",
+        "x": 0,
+        "y": 0,
+        "width": 165,
+        "height": 98,
+        "psd_location": {
+          "x": 1259,
+          "y": 1202,
+          "width": 165,
+          "height": 98
+        }
+      },
+      {
+        "type": "layer",
+        "name": "头发（后脑勺）",
+        "x": 168,
+        "y": 0,
+        "width": 457,
+        "height": 428,
+        "psd_location": {
+          "x": 1040,
+          "y": 564,
+          "width": 457,
+          "height": 428
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1040,
+      "y": 564,
+      "width": 457,
+      "height": 736
+    }
+  },
+  {
+    "type": "layer",
+    "name": "脖子",
+    "x": 628,
+    "y": 0,
+    "width": 76,
+    "height": 117,
+    "psd_location": {
+      "x": 1231,
+      "y": 930,
+      "width": 76,
+      "height": 117
+    }
+  },
+  {
+    "type": "group",
+    "name": "双腿",
+    "children": [
+      {
+        "type": "layer",
+        "name": "腿左",
+        "x": 707,
+        "y": 0,
+        "width": 58,
+        "height": 197,
+        "psd_location": {
+          "x": 1209,
+          "y": 1114,
+          "width": 58,
+          "height": 197
+        }
+      },
+      {
+        "type": "layer",
+        "name": "腿右",
+        "x": 768,
+        "y": 0,
+        "width": 58,
+        "height": 197,
+        "psd_location": {
+          "x": 1268,
+          "y": 1117,
+          "width": 58,
+          "height": 197
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1209,
+      "y": 1114,
+      "width": 117,
+      "height": 200
+    }
+  },
+  {
+    "type": "group",
+    "name": "双手",
+    "children": [
+      {
+        "type": "layer",
+        "name": "臂左 #1",
+        "x": 829,
+        "y": 0,
+        "width": 87,
+        "height": 118,
+        "psd_location": {
+          "x": 1152,
+          "y": 1032,
+          "width": 87,
+          "height": 118
+        }
+      },
+      {
+        "type": "group",
+        "name": "手左",
+        "children": [
+          {
+            "type": "layer",
+            "name": "袖左 #1",
+            "x": 919,
+            "y": 0,
+            "width": 95,
+            "height": 119,
+            "psd_location": {
+              "x": 1157,
+              "y": 996,
+              "width": 95,
+              "height": 119
+            }
+          }
+        ],
+        "psd_location": {
+          "x": 1157,
+          "y": 996,
+          "width": 95,
+          "height": 119
+        }
+      },
+      {
+        "type": "group",
+        "name": "手右",
+        "children": [
+          {
+            "type": "layer",
+            "name": "臂右 #1",
+            "x": 1017,
+            "y": 0,
+            "width": 98,
+            "height": 198,
+            "psd_location": {
+              "x": 1296,
+              "y": 1022,
+              "width": 98,
+              "height": 198
+            }
+          },
+          {
+            "type": "layer",
+            "name": "袖左 #4",
+            "x": 1118,
+            "y": 0,
+            "width": 95,
+            "height": 119,
+            "psd_location": {
+              "x": 1287,
+              "y": 989,
+              "width": 95,
+              "height": 119
+            }
+          }
+        ],
+        "psd_location": {
+          "x": 1287,
+          "y": 989,
+          "width": 107,
+          "height": 231
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1152,
+      "y": 989,
+      "width": 242,
+      "height": 231
+    }
+  },
+  {
+    "type": "group",
+    "name": "连衣裙",
+    "children": [
+      {
+        "type": "layer",
+        "name": "上衣",
+        "x": 1216,
+        "y": 0,
+        "width": 166,
+        "height": 170,
+        "psd_location": {
+          "x": 1184,
+          "y": 1001,
+          "width": 166,
+          "height": 170
+        }
+      },
+      {
+        "type": "layer",
+        "name": "裙",
+        "x": 1385,
+        "y": 0,
+        "width": 191,
+        "height": 124,
+        "psd_location": {
+          "x": 1171,
+          "y": 1129,
+          "width": 191,
+          "height": 124
+        }
+      },
+      {
+        "type": "layer",
+        "name": "腰带",
+        "x": 1579,
+        "y": 0,
+        "width": 169,
+        "height": 56,
+        "psd_location": {
+          "x": 1183,
+          "y": 1129,
+          "width": 169,
+          "height": 56
+        }
+      },
+      {
+        "type": "group",
+        "name": "铃铛",
+        "children": [
+          {
+            "type": "layer",
+            "name": "图层 44",
+            "x": 1751,
+            "y": 0,
+            "width": 113,
+            "height": 85,
+            "psd_location": {
+              "x": 1214,
+              "y": 996,
+              "width": 113,
+              "height": 85
+            }
+          },
+          {
+            "type": "layer",
+            "name": "图层 43",
+            "x": 1867,
+            "y": 0,
+            "width": 46,
+            "height": 46,
+            "psd_location": {
+              "x": 1245,
+              "y": 1043,
+              "width": 46,
+              "height": 46
+            }
+          }
+        ],
+        "psd_location": {
+          "x": 1214,
+          "y": 996,
+          "width": 113,
+          "height": 93
+        }
+      },
+      {
+        "type": "layer",
+        "name": "衣领",
+        "x": 1916,
+        "y": 0,
+        "width": 123,
+        "height": 65,
+        "psd_location": {
+          "x": 1207,
+          "y": 972,
+          "width": 123,
+          "height": 65
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1171,
+      "y": 972,
+      "width": 191,
+      "height": 281
+    }
+  },
+  {
+    "type": "layer",
+    "name": "脸",
+    "x": 2042,
+    "y": 0,
+    "width": 416,
+    "height": 373,
+    "psd_location": {
+      "x": 1038,
+      "y": 596,
+      "width": 416,
+      "height": 373
+    }
+  },
+  {
+    "type": "group",
+    "name": "眼",
+    "children": [
+      {
+        "type": "layer",
+        "name": "眼白",
+        "x": 2461,
+        "y": 0,
+        "width": 275,
+        "height": 145,
+        "psd_location": {
+          "x": 1100,
+          "y": 763,
+          "width": 275,
+          "height": 145
+        }
+      },
+      {
+        "type": "layer",
+        "name": "瞳",
+        "x": 2739,
+        "y": 0,
+        "width": 218,
+        "height": 111,
+        "psd_location": {
+          "x": 1141,
+          "y": 781,
+          "width": 218,
+          "height": 111
+        }
+      },
+      {
+        "type": "layer",
+        "name": "发光眼",
+        "x": 2960,
+        "y": 0,
+        "width": 212,
+        "height": 95,
+        "psd_location": {
+          "x": 1144,
+          "y": 791,
+          "width": 212,
+          "height": 95
+        }
+      },
+      {
+        "type": "layer",
+        "name": "眉",
+        "x": 3175,
+        "y": 0,
+        "width": 306,
+        "height": 38,
+        "psd_location": {
+          "x": 1090,
+          "y": 758,
+          "width": 306,
+          "height": 38
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1090,
+      "y": 758,
+      "width": 306,
+      "height": 150
+    }
+  },
+  {
+    "type": "group",
+    "name": "眉（闭眼组）",
+    "children": [
+      {
+        "type": "layer",
+        "name": "眉（闭眼）",
+        "x": 3484,
+        "y": 0,
+        "width": 299,
+        "height": 51,
+        "psd_location": {
+          "x": 1093,
+          "y": 829,
+          "width": 299,
+          "height": 51
+        }
+      },
+      {
+        "type": "layer",
+        "name": "眉（笑）",
+        "x": 3786,
+        "y": 0,
+        "width": 306,
+        "height": 38,
+        "psd_location": {
+          "x": 1094,
+          "y": 811,
+          "width": 306,
+          "height": 38
+        }
+      },
+      {
+        "type": "layer",
+        "name": "眉（欢笑）",
+        "x": 4095,
+        "y": 0,
+        "width": 273,
+        "height": 136,
+        "psd_location": {
+          "x": 1103,
+          "y": 748,
+          "width": 273,
+          "height": 136
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1093,
+      "y": 748,
+      "width": 307,
+      "height": 136
+    }
+  },
+  {
+    "type": "group",
+    "name": "嘴巴",
+    "children": [
+      {
+        "type": "layer",
+        "name": "微笑",
+        "x": 4371,
+        "y": 0,
+        "width": 24,
+        "height": 15,
+        "psd_location": {
+          "x": 1271,
+          "y": 928,
+          "width": 24,
+          "height": 15
+        }
+      },
+      {
+        "type": "layer",
+        "name": "笑口",
+        "x": 4398,
+        "y": 0,
+        "width": 34,
+        "height": 38,
+        "psd_location": {
+          "x": 1258,
+          "y": 908,
+          "width": 34,
+          "height": 38
+        }
+      },
+      {
+        "type": "layer",
+        "name": "吐舌",
+        "x": 4435,
+        "y": 0,
+        "width": 46,
+        "height": 31,
+        "psd_location": {
+          "x": 1269,
+          "y": 919,
+          "width": 46,
+          "height": 31
+        }
+      },
+      {
+        "type": "layer",
+        "name": "吃惊",
+        "x": 4484,
+        "y": 0,
+        "width": 40,
+        "height": 47,
+        "psd_location": {
+          "x": 1267,
+          "y": 905,
+          "width": 40,
+          "height": 47
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1258,
+      "y": 905,
+      "width": 57,
+      "height": 47
+    }
+  },
+  {
+    "type": "layer",
+    "name": "腮红",
+    "x": 4527,
+    "y": 0,
+    "width": 202,
+    "height": 18,
+    "psd_location": {
+      "x": 1171,
+      "y": 907,
+      "width": 202,
+      "height": 18
+    }
+  },
+  {
+    "type": "layer",
+    "name": "胡子",
+    "x": 4732,
+    "y": 0,
+    "width": 283,
+    "height": 89,
+    "psd_location": {
+      "x": 1109,
+      "y": 884,
+      "width": 283,
+      "height": 89
+    }
+  },
+  {
+    "type": "group",
+    "name": "猫耳",
+    "children": [
+      {
+        "type": "layer",
+        "name": "猫耳（左）",
+        "x": 5018,
+        "y": 0,
+        "width": 118,
+        "height": 182,
+        "psd_location": {
+          "x": 1028,
+          "y": 483,
+          "width": 118,
+          "height": 182
+        }
+      },
+      {
+        "type": "layer",
+        "name": "猫耳（右）",
+        "x": 5139,
+        "y": 0,
+        "width": 155,
+        "height": 251,
+        "psd_location": {
+          "x": 1419,
+          "y": 559,
+          "width": 155,
+          "height": 251
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1028,
+      "y": 483,
+      "width": 546,
+      "height": 327
+    }
+  },
+  {
+    "type": "group",
+    "name": "头发",
+    "children": [
+      {
+        "type": "layer",
+        "name": "头发外圆",
+        "x": 5297,
+        "y": 0,
+        "width": 562,
+        "height": 311,
+        "psd_location": {
+          "x": 983,
+          "y": 532,
+          "width": 562,
+          "height": 311
+        }
+      },
+      {
+        "type": "layer",
+        "name": "侧发（右）",
+        "x": 5862,
+        "y": 0,
+        "width": 146,
+        "height": 232,
+        "psd_location": {
+          "x": 1396,
+          "y": 744,
+          "width": 146,
+          "height": 232
+        }
+      },
+      {
+        "type": "layer",
+        "name": "发梢（右）",
+        "x": 6011,
+        "y": 0,
+        "width": 91,
+        "height": 212,
+        "psd_location": {
+          "x": 1355,
+          "y": 752,
+          "width": 91,
+          "height": 212
+        }
+      },
+      {
+        "type": "layer",
+        "name": "刘海",
+        "x": 6105,
+        "y": 0,
+        "width": 113,
+        "height": 137,
+        "psd_location": {
+          "x": 1198,
+          "y": 665,
+          "width": 113,
+          "height": 137
+        }
+      },
+      {
+        "type": "layer",
+        "name": "发梢（左）",
+        "x": 6221,
+        "y": 0,
+        "width": 59,
+        "height": 197,
+        "psd_location": {
+          "x": 1008,
+          "y": 653,
+          "width": 59,
+          "height": 197
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 983,
+      "y": 532,
+      "width": 562,
+      "height": 444
+    }
+  },
+  {
+    "type": "group",
+    "name": "招财手（位于画左）",
+    "children": [
+      {
+        "type": "layer",
+        "name": "手肘手臂",
+        "x": 6283,
+        "y": 0,
+        "width": 55,
+        "height": 111,
+        "psd_location": {
+          "x": 1151,
+          "y": 1068,
+          "width": 55,
+          "height": 111
+        }
+      },
+      {
+        "type": "layer",
+        "name": "小臂",
+        "x": 6341,
+        "y": 0,
+        "width": 55,
+        "height": 110,
+        "psd_location": {
+          "x": 1151,
+          "y": 1069,
+          "width": 55,
+          "height": 110
+        }
+      },
+      {
+        "type": "layer",
+        "name": "拳头",
+        "x": 6399,
+        "y": 0,
+        "width": 80,
+        "height": 65,
+        "psd_location": {
+          "x": 1137,
+          "y": 1053,
+          "width": 80,
+          "height": 65
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1137,
+      "y": 1053,
+      "width": 80,
+      "height": 126
+    }
+  },
+  {
+    "type": "group",
+    "name": "组合 21",
+    "children": [
+      {
+        "type": "group",
+        "name": "招财进宝",
+        "children": [
+          {
+            "type": "layer",
+            "name": "图层 60 #1",
+            "x": 6482,
+            "y": 0,
+            "width": 201,
+            "height": 201,
+            "psd_location": {
+              "x": 1263,
+              "y": 1095,
+              "width": 201,
+              "height": 201
+            }
+          },
+          {
+            "type": "layer",
+            "name": "图层 64",
+            "x": 6686,
+            "y": 0,
+            "width": 98,
+            "height": 104,
+            "psd_location": {
+              "x": 1318,
+              "y": 1142,
+              "width": 98,
+              "height": 104
+            }
+          }
+        ],
+        "psd_location": {
+          "x": 1263,
+          "y": 1095,
+          "width": 201,
+          "height": 201
+        }
+      },
+      {
+        "type": "layer",
+        "name": "持标语的手（位于画右）",
+        "x": 6787,
+        "y": 0,
+        "width": 80,
+        "height": 65,
+        "psd_location": {
+          "x": 1322,
+          "y": 1060,
+          "width": 80,
+          "height": 65
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 1263,
+      "y": 1060,
+      "width": 201,
+      "height": 236
+    }
+  },
+  {
+    "type": "layer",
+    "name": "高光",
+    "x": 6870,
+    "y": 0,
+    "width": 404,
+    "height": 141,
+    "psd_location": {
+      "x": 1090,
+      "y": 582,
+      "width": 404,
+      "height": 141
+    }
+  },
+  {
+    "type": "group",
+    "name": "招财进宝（备份）",
+    "children": [
+      {
+        "type": "layer",
+        "name": "图层 60 #2",
+        "x": 7277,
+        "y": 0,
+        "width": 458,
+        "height": 458,
+        "psd_location": {
+          "x": 606,
+          "y": 1356,
+          "width": 458,
+          "height": 458
+        }
+      },
+      {
+        "type": "layer",
+        "name": "图层 64 #1",
+        "x": 7738,
+        "y": 0,
+        "width": 221,
+        "height": 234,
+        "psd_location": {
+          "x": 733,
+          "y": 1463,
+          "width": 221,
+          "height": 234
+        }
+      }
+    ],
+    "psd_location": {
+      "x": 606,
+      "y": 1356,
+      "width": 458,
+      "height": 458
+    }
+  }
+]

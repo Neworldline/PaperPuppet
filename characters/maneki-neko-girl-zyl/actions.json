@@ -1,0 +1,48 @@
+{
+	"$schema": "SOPP/actions@1",
+	"actions": {
+		"pat-head": {
+			"label": "摸头",
+			"exclusive": true,
+			"ui": {
+				"button": false
+			},
+			"onStart": {
+				"emotion": "enjoy",
+				"lines": {
+					"content": "哦？摸头？",
+					"emotion": [
+						"enjoy",
+						"normal"
+					]
+				}
+			},
+			"onStop": {
+				"restore": true,
+				"lines": {
+					"content": ["祝你发财！"]
+				}
+			},
+			"drag": {
+				"trigger": {
+					"startThresholdPx": 6,
+					"layers": [
+						"hair-outer",
+						"mouth"
+					]
+				},
+				"input": {
+					"referencePx": 400,
+					"travelPx": 160,
+					"wavePeriodMs": 900
+				},
+				"releaseMs": 260,
+				"animations": [
+					"patHeadDrag",
+					"pat-head_press"
+				],
+				"holdOnRelease": false
+			}
+		}
+	}
+}

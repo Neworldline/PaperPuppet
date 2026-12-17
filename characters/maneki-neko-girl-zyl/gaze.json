@@ -1,0 +1,140 @@
+{
+	"$schema": "SOPP/gaze@3",
+	"groups": [
+		{
+			"id": "pupil",
+			"layers": [
+				"eye-pupil"
+			],
+			"single": true,
+			"visibleWithEye": [
+				"open"
+			],
+			"hideWhenEye": [
+				"blink"
+			],
+			"maxX": 20,
+			"maxY": 3.5,
+			"ease": 0.08,
+			"deadzonePx": 16,
+			"eyeCenterY": 0.32,
+			"followScale": 0.8,
+			"offset": {
+				"x": 0,
+				"y": 2
+			},
+			"bounds": {
+				"mode": "rect",
+				"minX": -16,
+				"maxX": 5,
+				"minY": -3.5,
+				"maxY": 3.5,
+				"padding": 0,
+				"framePart": "#eye-white"
+			}
+		},
+		{
+			"id": "eye-white",
+			"layers": [
+				"eye-white",
+				"eye-brow"
+			],
+			"visibleWithEye": [
+				"open",
+				"dizzy"
+			],
+			"hideWhenEye": [
+				"blink"
+			],
+			"maxX": 4,
+			"maxY": 1.6,
+			"ease": 0.12,
+			"deadzonePx": 12,
+			"followScale": 0.3,
+			"offset": {
+				"x": 0,
+				"y": 0
+			},
+			"bounds": {
+				"mode": "rect",
+				"minX": -3,
+				"maxX": 5,
+				"minY": -1.6,
+				"maxY": 1.6
+			}
+		},
+		{
+			"id": "mouth",
+			"layers": [
+				"mouth"
+			],
+			"maxX": 3,
+			"maxY": 1.2,
+			"ease": 0.14,
+			"deadzonePx": 16,
+			"followScale": 1,
+			"offset": {
+				"x": 0,
+				"y": 0
+			},
+			"bounds": {
+				"mode": "rect",
+				"minX": -2.5,
+				"maxX": 2.5,
+				"minY": -1,
+				"maxY": 1
+			}
+		},
+		{
+			"id": "hair",
+			"layers": [
+				"hair-back"
+			],
+			"maxX": 5,
+			"maxY": 3.5,
+			"ease": 0.16,
+			"deadzonePx": 12,
+			"eyeCenterY": 0.32,
+			"followScale": 1,
+			"offset": {
+				"x": 0,
+				"y": 0
+			},
+			"bounds": {
+				"mode": "rect",
+				"minX": -5,
+				"maxX": 5,
+				"minY": -3.5,
+				"maxY": 3.5,
+				"padding": 0,
+				"framePart": "#eye-white"
+			}
+		}
+	],
+	"modes": {
+		"off": {
+			"label": "不使用视线系统",
+			"eyeVariant": null,
+			"showPupil": false
+		},
+		"mouse": {
+			"label": "眼睛跟随鼠标（单瞳）",
+			"eyeVariant": null,
+			"showPupil": true,
+			"source": "pointermove"
+		},
+		"user": {
+			"label": "看着屏幕前的用户",
+			"eyeVariant": null,
+			"showPupil": false,
+			"pupilOffset": {"x": 0.8,"y": 0}
+		}
+	},
+	"appliesWhenEye": [
+		"open"
+	],
+	"poseWhenExpression": [
+		"normal"
+	],
+	"blinkWins": true
+}

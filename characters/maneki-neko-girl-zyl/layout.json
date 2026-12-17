@@ -1,0 +1,556 @@
+{
+	"$schema": "SOPP/layout@1",
+	"canvas": {
+		"width": 400,
+		"height": 600,
+		"viewBox": "0 0 400 600",
+		"mirrorAxisX": 200
+	},
+	"mirrorTransform": "translate(400,0) scale(-1,1)",
+	"parts": {
+		"#tail": {
+			"place": [
+				189.44,
+				429.31,
+				89.34,
+				53.06
+			]
+		},
+		"#hair-back": {
+			"place": [
+				70.86,
+				83.86,
+				247.45,
+				231.74
+			]
+		},
+		"#neck": {
+			"place": [
+				174.28,
+				282.03,
+				41.15,
+				63.35
+			]
+		},
+		"#leg-left": {
+			"place": [
+				162.37,
+				381.66,
+				31.4,
+				106.67
+			]
+		},
+		"#leg-right": {
+			"place": [
+				194.31,
+				383.28,
+				31.4,
+				106.67
+			]
+		},
+		"#arm-left": {
+			"place": [
+				131.51,
+				337.26,
+				47.11,
+				63.89
+			]
+		},
+		"#arm-right": {
+			"place": [
+				209.48,
+				331.84,
+				53.06,
+				107.21
+			]
+		},
+		"#sleeve-left": {
+			"place": [
+				134.21,
+				317.77,
+				51.44,
+				64.43
+			]
+		},
+		"#sleeve-right": {
+			"place": [
+				204.6,
+				313.98,
+				51.44,
+				64.43
+			]
+		},
+		"#top": {
+			"place": [
+				148.83,
+				320.47,
+				89.88,
+				92.05
+			]
+		},
+		"#skirt": {
+			"place": [
+				141.79,
+				389.78,
+				103.42,
+				67.14
+			]
+		},
+		"#belt": {
+			"place": [
+				148.29,
+				389.78,
+				91.51,
+				30.32
+			]
+		},
+		"#bell-a": {
+			"place": [
+				165.08,
+				317.77,
+				61.18,
+				46.02
+			]
+		},
+		"#bell-b": {
+			"place": [
+				181.86,
+				343.21,
+				24.91,
+				24.91
+			]
+		},
+		"#collar": {
+			"place": [
+				161.29,
+				304.77,
+				66.6,
+				35.19
+			]
+		},
+		"#face": {
+			"place": [
+				69.78,
+				101.18,
+				225.25,
+				201.96
+			]
+		},
+		"#eye-white": {
+			"place": [
+				103.35,
+				191.61,
+				148.9,
+				78.51
+			]
+		},
+		"#eye-pupil": {
+			"place": [
+				125.55,
+				201.35,
+				118.04,
+				60.1
+			]
+		},
+		"#eye-brow": {
+			"place": [
+				97.94,
+				188.9,
+				165.69,
+				20.58
+			]
+		},
+		"#brow-closed": {
+			"place": [
+				99.56,
+				227.34,
+				161.9,
+				27.61
+			]
+		},
+		"#brow-smile": {
+			"place": [
+				100.1,
+				217.6,
+				165.69,
+				20.58
+			]
+		},
+		"#brow-laugh": {
+			"place": [
+				104.97,
+				183.49,
+				147.82,
+				73.64
+			]
+		},
+		"#mouth-smile": {
+			"place": [
+				195.94,
+				280.95,
+				12.99,
+				8.12
+			]
+		},
+		"#mouth-laugh": {
+			"place": [
+				188.9,
+				270.12,
+				18.41,
+				20.58
+			]
+		},
+		"#mouth-tongue": {
+			"place": [
+				194.86,
+				276.07,
+				24.91,
+				16.79
+			]
+		},
+		"#mouth-surprise": {
+			"place": [
+				193.77,
+				268.49,
+				21.66,
+				25.45
+			]
+		},
+		"#blush": {
+			"place": [
+				141.79,
+				269.58,
+				109.37,
+				9.75
+			]
+		},
+		"#whisker": {
+			"place": [
+				108.22,
+				257.12,
+				153.23,
+				48.19
+			]
+		},
+		"#cat-ear-left": {
+			"place": [
+				65.983,
+				43.219,
+				63.89,
+				98.54
+			]
+		},
+		"#cat-ear-right": {
+			"place": [
+				276.07,
+				81.15,
+				83.93,
+				135.91
+			]
+		},
+		"#hair-outer": {
+			"place": [
+				40,
+				66.53,
+				304.3,
+				168.39
+			]
+		},
+		"#hair-side": {
+			"place": [
+				263.62,
+				181.32,
+				79.05,
+				125.62
+			]
+		},
+		"#hair-tip-left": {
+			"place": [
+				241.42,
+				185.65,
+				49.27,
+				114.79
+			]
+		},
+		"#hair-bang": {
+			"place": [
+				156.41,
+				138.54,
+				61.18,
+				74.18
+			]
+		},
+		"#hair-tip-right": {
+			"place": [
+				53.54,
+				132.05,
+				31.95,
+				106.67
+			]
+		},
+		"#hair-highlight": {
+			"place": [
+				97.94,
+				93.6,
+				218.75,
+				76.35
+			]
+		},
+		"#beckon-upper": {
+			"place": [
+				130.96,
+				356.75,
+				29.78,
+				60.1
+			]
+		},
+		"#beckon-fore": {
+			"place": [
+				130.96,
+				357.29,
+				29.78,
+				59.56
+			]
+		},
+		"#beckon-fist": {
+			"place": [
+				125.966,
+				350.247,
+				43.32,
+				35.19
+			]
+		},
+		"#coin-a": {
+			"place": [
+				191.61,
+				371.37,
+				108.83,
+				108.83
+			]
+		},
+		"#coin-b": {
+			"place": [
+				221.39,
+				396.82,
+				53.06,
+				56.31
+			]
+		},
+		"#sign-hand": {
+			"place": [
+				223.55,
+				352.42,
+				43.32,
+				35.19
+			]
+		},
+		"#coin-a-bak": {
+			"place": [
+				300,
+				470,
+				100.76,
+				100.76
+			]
+		},
+		"#coin-b-bak": {
+			"place": [
+				300,
+				400,
+				48.62,
+				51.48
+			]
+		}
+	},
+	"bindings": {
+		"tail": {
+			"part": "#tail"
+		},
+		"hair-back": {
+			"part": "#hair-back"
+		},
+		"neck": {
+			"part": "#neck"
+		},
+		"leg-left": {
+			"part": "#leg-left"
+		},
+		"leg-right": {
+			"part": "#leg-right"
+		},
+		"arm-left": {
+			"part": "#arm-left"
+		},
+		"arm-right": {
+			"part": "#arm-right"
+		},
+		"sleeve-left": {
+			"part": "#sleeve-left"
+		},
+		"sleeve-right": {
+			"part": "#sleeve-right"
+		},
+		"top": {
+			"part": "#top"
+		},
+		"skirt": {
+			"part": "#skirt"
+		},
+		"belt": {
+			"part": "#belt"
+		},
+		"bell-a": {
+			"part": "#bell-a"
+		},
+		"bell-b": {
+			"part": "#bell-b"
+		},
+		"collar": {
+			"part": "#collar"
+		},
+		"face": {
+			"part": "#face"
+		},
+		"eye-white": {
+			"part": "#eye-white"
+		},
+		"eye-pupil": {
+			"part": "#eye-pupil"
+		},
+		"eye-brow": {
+			"part": "#eye-brow",
+			"default": "open",
+			"variants": {
+				"open": "#eye-brow",
+				"closed": "#brow-closed",
+				"smile": "#brow-smile",
+				"laugh": "#brow-laugh"
+			}
+		},
+		"blush": {
+			"part": "#blush"
+		},
+		"whisker": {
+			"part": "#whisker"
+		},
+		"cat-ear-left": {
+			"part": "#cat-ear-left"
+		},
+		"cat-ear-right": {
+			"part": "#cat-ear-right"
+		},
+		"hair-outer": {
+			"part": "#hair-outer"
+		},
+		"hair-side": {
+			"part": "#hair-side"
+		},
+		"hair-tip-left": {
+			"part": "#hair-tip-left"
+		},
+		"hair-bang": {
+			"part": "#hair-bang"
+		},
+		"hair-tip-right": {
+			"part": "#hair-tip-right"
+		},
+		"hair-highlight": {
+			"part": "#hair-highlight"
+		},
+		"beckon-upper": {
+			"part": "#beckon-upper",
+			"visible": false
+		},
+		"beckon-fore": {
+			"part": "#beckon-fore"
+		},
+		"beckon-fist": {
+			"part": "#beckon-fist"
+		},
+		"coin-a": {
+			"part": "#coin-a"
+		},
+		"coin-b": {
+			"part": "#coin-b"
+		},
+		"sign-hand": {
+			"part": "#sign-hand"
+		},
+		"coin-a-bak": {
+			"part": "#coin-a-bak",
+			"visible": false
+		},
+		"coin-b-bak": {
+			"part": "#coin-b-bak",
+			"visible": false
+		},
+		"mouth": {
+			"part": "#mouth-smile",
+			"default": "laugh",
+			"variants": {
+				"smile": "#mouth-smile",
+				"laugh": "#mouth-laugh",
+				"tongue": "#mouth-tongue",
+				"surprise": "#mouth-surprise"
+			}
+		}
+	},
+	"hitRegions": [
+		{
+			"id": "hit-click",
+			"region": "click",
+			"place": [
+				20,
+				10,
+				300,
+				380
+			],
+			"part": "#hit-click",
+			"label": "头部点击区",
+			"anchor": [
+				200,
+				427.582
+			]
+		}
+	],
+	"order": [
+		"tail",
+		"hair-back",
+		"neck",
+		"leg-left",
+		"leg-right",
+		"arm-left",
+		"arm-right",
+		"sleeve-left",
+		"sleeve-right",
+		"top",
+		"skirt",
+		"belt",
+		"bell-a",
+		"bell-b",
+		"collar",
+		"face",
+		"eye-white",
+		"eye-pupil",
+		"eye-brow",
+		"brow-laugh",
+		"mouth",
+		"blush",
+		"whisker",
+		"cat-ear-left",
+		"cat-ear-right",
+		"hair-outer",
+		"hair-side",
+		"hair-tip-left",
+		"hair-bang",
+		"hair-tip-right",
+		"hair-highlight",
+		"beckon-upper",
+		"beckon-fore",
+		"beckon-fist",
+		"coin-a",
+		"coin-b",
+		"sign-hand",
+		"coin-a-bak",
+		"coin-b-bak"
+	]
+}

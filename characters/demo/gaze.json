@@ -1,0 +1,124 @@
+{
+  "$schema": "SOPP/gaze@3",
+  "description": "多元素分组视线参数：groups 里每组一套平移参数（maxX/maxY/ease/deadzonePx/eyeCenterY/followScale/offset/bounds），只作用于本组 layers；不干涉任何层的显隐与素材，显隐由 animations.blink 名单与表情预设负责。",
+  "groups": [
+    {
+      "id": "pupil",
+      "layers": [
+        "eye-pupil",
+        "eye-glow"
+      ],
+      "single": true,
+      "maxX": 180,
+      "maxY": 3.5,
+      "ease": 0.08,
+      "deadzonePx": 16,
+      "eyeCenterY": 0.32,
+      "followScale": 1,
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "bounds": {
+        "mode": "rect",
+        "minX": -18,
+        "maxX": 3.5,
+        "minY": -3.5,
+        "maxY": 3.5,
+        "padding": 0,
+        "framePart": "#eye-white"
+      }
+    },
+    {
+      "id": "eye-white",
+      "layers": [
+        "eye-white",
+        "eye-brow"
+      ],
+      "maxX": 4,
+      "maxY": 1.6,
+      "ease": 0.12,
+      "deadzonePx": 12,
+      "followScale": 0.3,
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "bounds": {
+        "mode": "rect",
+        "minX": -3,
+        "maxX": 5,
+        "minY": -1.6,
+        "maxY": 1.6
+      }
+    },
+    {
+      "id": "mouth",
+      "layers": [
+        "mouth"
+      ],
+      "maxX": 3,
+      "maxY": 1.2,
+      "ease": 0.14,
+      "deadzonePx": 16,
+      "followScale": 1,
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "bounds": {
+        "mode": "rect",
+        "minX": -2.5,
+        "maxX": 2.5,
+        "minY": -1,
+        "maxY": 1
+      }
+    },
+    {
+      "id": "hair",
+      "layers": [
+        "hair-back"
+      ],
+      "maxX": 5,
+      "maxY": 3.5,
+      "ease": 0.16,
+      "deadzonePx": 12,
+      "eyeCenterY": 0.32,
+      "followScale": 1,
+      "offset": {
+        "x": 0,
+        "y": 0
+      },
+      "bounds": {
+        "mode": "rect",
+        "minX": -5,
+        "maxX": 5,
+        "minY": -3.5,
+        "maxY": 3.5,
+        "padding": 0,
+        "framePart": "#eye-white"
+      }
+    }
+  ],
+  "modes": {
+    "off": {
+      "label": "不使用视线系统",
+      "showPupil": false,
+      "comment": "单元素瞳：showPupil=false 也不隐藏瞳层，只停止逐帧计算"
+    },
+    "mouse": {
+      "label": "眼睛跟随鼠标（单瞳）",
+      "showPupil": true,
+      "comment": "逐帧把每组层整体平移；每组用自己的 bounds 限制范围，deadzonePx 过滤微小抖动"
+    },
+    "user": {
+      "label": "看着屏幕前的用户",
+      "showPupil": false,
+      "pupilOffset": {
+        "x": 0.8,
+        "y": 0
+      },
+      "comment": "用 pupilOffset 给单元素瞳固定微内收近似直视；不做实时计算、不设置变体"
+    }
+  }
+}

@@ -1,0 +1,514 @@
+{
+  "$schema": "SOPP/layout@1",
+  "name": "新角色",
+  "canvas": {
+    "width": 400,
+    "height": 600,
+    "viewBox": "0 0 400 600"
+  },
+  "parts": {
+    "#hair-ornament": {
+      "place": [
+        173.25,
+        23,
+        131.5,
+        77
+      ]
+    },
+    "#hair-back": {
+      "place": [
+        78.5,
+        71,
+        225,
+        207.5
+      ]
+    },
+    "#leg-right": {
+      "place": [
+        121.101,
+        421.282,
+        90,
+        207
+      ]
+    },
+    "#leg-left": {
+      "place": [
+        189.017,
+        421.796,
+        84.5,
+        208.5
+      ]
+    },
+    "#pants": {
+      "place": [
+        134.395,
+        432.141,
+        130.5,
+        82.5
+      ]
+    },
+    "#neck": {
+      "place": [
+        145.975,
+        239.676,
+        88,
+        95.5
+      ]
+    },
+    "#arm-right": {
+      "place": [
+        67.207,
+        292.312,
+        123.5,
+        178
+      ]
+    },
+    "#arm-left": {
+      "place": [
+        217,
+        294,
+        123,
+        178
+      ]
+    },
+    "#head": {
+      "place": [
+        86,
+        75,
+        208,
+        197
+      ]
+    },
+    "#hair-tip-right": {
+      "place": [
+        60.262,
+        118.182,
+        39,
+        112
+      ]
+    },
+    "#hair-outer": {
+      "place": [
+        61.914,
+        43.854,
+        269.5,
+        213.5
+      ]
+    },
+    "#hair-side": {
+      "place": [
+        243.1,
+        145.378,
+        70.5,
+        117
+      ]
+    },
+    "#hair-bang": {
+      "place": [
+        84.812,
+        70.276,
+        173,
+        84
+      ]
+    },
+    "#hair-highlight": {
+      "place": [
+        83.239,
+        72.366,
+        214.5,
+        59
+      ]
+    },
+    "#face-flush": {
+      "place": [
+        122.67,
+        179.094,
+        97,
+        60.5
+      ]
+    },
+    "#blush": {
+      "place": [
+        129.069,
+        231.18,
+        114,
+        14.5
+      ]
+    },
+    "#eye-white": {
+      "place": [
+        104.004,
+        164.449,
+        131.5,
+        65.5
+      ]
+    },
+    "#eye-brow": {
+      "place": [
+        95.401,
+        159.234,
+        144,
+        23
+      ]
+    },
+    "#eye-pupil": {
+      "place": [
+        124.991,
+        172.075,
+        102,
+        53.5
+      ]
+    },
+    "#eye-glow": {
+      "place": [
+        127.521,
+        183.185,
+        96,
+        28.5
+      ]
+    },
+    "#eye-dizzy": {
+      "place": [
+        124.991,
+        172.075,
+        102,
+        53.5
+      ]
+    },
+    "#eye-closed": {
+      "place": [
+        110,
+        185,
+        137,
+        27.5
+      ]
+    },
+    "#clothes": {
+      "place": [
+        104.25,
+        272.446,
+        215.5,
+        227.5
+      ]
+    },
+    "#skirt": {
+      "place": [
+        121.426,
+        418.755,
+        166.5,
+        107.5
+      ]
+    },
+    "#coat": {
+      "place": [
+        67.824,
+        263.087,
+        272.5,
+        233
+      ]
+    },
+    "#hair-tip-left": {
+      "place": [
+        228.571,
+        130.198,
+        39.5,
+        135.5
+      ]
+    },
+    "#eye-numb": {
+      "place": [
+        124.991,
+        172.075,
+        102,
+        53.5
+      ]
+    },
+    "#mouth-normal": {
+      "place": [
+        184.543,
+        247.958,
+        11,
+        7.5
+      ]
+    },
+    "#mouth-surprised": {
+      "place": [
+        175.924,
+        235.975,
+        32.5,
+        22.5
+      ]
+    },
+    "#mouth-doubt": {
+      "place": [
+        193.543,
+        239.708,
+        11,
+        6
+      ]
+    },
+    "#mouth-angry": {
+      "place": [
+        191.793,
+        237.708,
+        14.5,
+        10
+      ]
+    },
+    "#mouth-eat": {
+      "place": [
+        188.043,
+        234.458,
+        22,
+        16.5
+      ]
+    },
+    "#mouth-smile": {
+      "place": [
+        167.543,
+        237.958,
+        19.5,
+        21.5
+      ]
+    },
+    "#blank": {
+      "place": [
+        -29.333,
+        10.943,
+        1,
+        1
+      ]
+    },
+    "#hit-body": {
+      "place": [
+        80,
+        275.164,
+        240,
+        304.836
+      ]
+    },
+    "#hit-head": {
+      "place": [
+        53.152,
+        35.464,
+        291.457,
+        189.269
+      ]
+    },
+    "#hit-mouth": {
+      "place": [
+        137.562,
+        223.519,
+        106.949,
+        42.964
+      ]
+    }
+  },
+  "bindings": {
+    "hair-ornament": {
+      "part": "#hair-ornament"
+    },
+    "hair-back": {
+      "part": "#hair-back"
+    },
+    "leg-right": {
+      "part": "#leg-right"
+    },
+    "leg-left": {
+      "part": "#leg-left"
+    },
+    "pants": {
+      "part": "#pants"
+    },
+    "neck": {
+      "part": "#neck"
+    },
+    "arm-right": {
+      "part": "#arm-right"
+    },
+    "arm-left": {
+      "part": "#arm-left"
+    },
+    "clothes": {
+      "part": "#clothes"
+    },
+    "skirt": {
+      "part": "#skirt",
+      "visible": false
+    },
+    "coat": {
+      "part": "#coat",
+      "visible": false
+    },
+    "head": {
+      "part": "#head"
+    },
+    "hair-tip-right": {
+      "part": "#hair-tip-right"
+    },
+    "hair-outer": {
+      "part": "#hair-outer"
+    },
+    "hair-side": {
+      "part": "#hair-side"
+    },
+    "hair-bang": {
+      "part": "#hair-bang"
+    },
+    "hair-tip-left": {
+      "part": "#hair-tip-left"
+    },
+    "hair-highlight": {
+      "part": "#hair-highlight"
+    },
+    "face-flush": {
+      "part": "#face-flush",
+      "visible": false
+    },
+    "blush": {
+      "part": "#blush",
+      "visible": false
+    },
+    "eye-white": {
+      "part": "#eye-white",
+      "default": "open",
+      "variants": {
+        "open": "#eye-white"
+      }
+    },
+    "eye-brow": {
+      "part": "#eye-brow",
+      "default": "open",
+      "variants": {
+        "open": "#eye-brow"
+      }
+    },
+    "eye-pupil": {
+      "part": "#eye-pupil",
+      "default": "open",
+      "variants": {
+        "open": "#eye-pupil",
+        "dizzy": "#eye-dizzy",
+        "numb": "#eye-numb"
+      }
+    },
+    "eye-glow": {
+      "part": "#eye-glow",
+      "default": "open",
+      "variants": {
+        "open": "#eye-glow"
+      },
+      "visible": false
+    },
+    "eye-closed": {
+      "part": "#eye-closed",
+      "visible": false
+    },
+    "mouth": {
+      "part": "#mouth-normal",
+      "default": "normal",
+      "variants": {
+        "normal": "#mouth-normal",
+        "surprised": "#mouth-surprised",
+        "doubt": "#mouth-doubt",
+        "angry": "#mouth-angry",
+        "eat": "#mouth-eat",
+        "smile": "#mouth-smile"
+      }
+    }
+  },
+  "hitRegions": [
+    {
+      "id": "hit-body",
+      "region": "body",
+      "place": [
+        80,
+        275.164,
+        240,
+        304.836
+      ],
+      "part": "#hit-body",
+      "label": "身体点击区（不可见）",
+      "anchor": [
+        200,
+        427.582
+      ]
+    },
+    {
+      "id": "hit-head",
+      "region": "head",
+      "place": [
+        53.152,
+        35.464,
+        291.457,
+        189.269
+      ],
+      "part": "#hit-head",
+      "label": "头部点击区（不可见）",
+      "anchor": [
+        198.88,
+        130.099
+      ],
+      "layers": [
+        "hair-outer",
+        "hair-highlight",
+        "hair-bang",
+        "hair-tip-right",
+        "hair-side",
+        "hair-tip-left"
+      ],
+      "$comment": "命中本区域时把这些元素一并计入 hitInfo，供 actions 的 trigger.layers 匹配"
+    },
+    {
+      "id": "hit-mouth",
+      "region": "mouth",
+      "place": [
+        137.562,
+        223.519,
+        106.949,
+        42.964
+      ],
+      "part": "#hit-mouth",
+      "label": "口部点击区（不可见）",
+      "anchor": [
+        191.037,
+        245.001
+      ],
+      "layers": [
+        "hair-outer",
+        "hair-highlight",
+        "hair-bang",
+        "hair-tip-right",
+        "hair-side",
+        "hair-tip-left"
+      ],
+      "$comment": "命中本区域时把这些元素一并计入 hitInfo，供 actions 的 trigger.layers 匹配"
+    }
+  ],
+  "order": [
+    "hair-back",
+    "leg-right",
+    "leg-left",
+    "pants",
+    "neck",
+    "arm-right",
+    "arm-left",
+    "clothes",
+    "skirt",
+    "head",
+    "hair-outer",
+    "hair-bang",
+    "hair-tip-left",
+    "hair-highlight",
+    "hair-tip-right",
+    "hair-side",
+    "face-flush",
+    "blush",
+    "eye-white",
+    "eye-brow",
+    "eye-pupil",
+    "eye-glow",
+    "eye-closed",
+    "mouth"
+  ]
+}

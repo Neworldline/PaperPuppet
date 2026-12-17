@@ -1,0 +1,39 @@
+{
+  "$schema": "SOPP/manifest@1",
+  "default": "demo",
+  "available": [
+    {
+      "id": "demo",
+      "folder": "demo",
+      "name": "demo",
+      "author": "Yaniski, RectiJICs",
+      "files": {
+        "art": {
+          "png": "character.png"
+        },
+        "image": "image.json",
+        "animations": "animations.json",
+        "persona": "persona.json",
+        "layouts": {
+          "png": "layout.json"
+        },
+        "skeleton": "skeleton.json",
+        "actions": "actions.json",
+        "gaze": "gaze.json",
+        "schedule": "schedule.json"
+      }
+    },
+    {
+      "id": "maneki-neko-girl-zyl",
+      "name": "招财猫",
+      "author": "YaniSaka",
+      "folder": "maneki-neko-girl-zyl",
+      "files": {
+        "image": "image.json",
+        "layouts": {
+          "png": "layout.json"
+        }
+      }
+    }
+  ]
+}

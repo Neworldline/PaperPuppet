@@ -1,0 +1,1123 @@
+{
+	"$schema": "SOPP/image@1",
+	"name": "招财猫",
+	"canvas": {
+		"width": 400,
+		"height": 600,
+		"viewBox": "0 0 400 600",
+		"mirrorAxisX": 200
+	},
+	"source": {
+		"kind": "png-atlas",
+		"file": "character.png",
+		"atlas": {
+			"width": 7959,
+			"height": 458,
+			"scale": 2
+		}
+	},
+	"defsSelector": "defs",
+	"mirrorTransform": "translate(400,0) scale(-1,1)",
+	"layers": [
+		{
+			"id": "tail",
+			"label": "猫尾",
+			"transform": "",
+			"part": "#tail",
+			"anchor": [
+				234.11,
+				455.84
+			]
+		},
+		{
+			"id": "hair-back",
+			"label": "头发（后脑勺）",
+			"transform": "",
+			"part": "#hair-back",
+			"anchor": [
+				194.58,
+				199.73
+			]
+		},
+		{
+			"id": "neck",
+			"label": "脖子",
+			"transform": "",
+			"part": "#neck",
+			"anchor": [
+				194.85,
+				313.7
+			]
+		},
+		{
+			"id": "leg-left",
+			"label": "腿左",
+			"transform": "",
+			"part": "#leg-left",
+			"anchor": [
+				178.07,
+				435
+			]
+		},
+		{
+			"id": "leg-right",
+			"label": "腿右",
+			"transform": "",
+			"part": "#leg-right",
+			"anchor": [
+				210.01,
+				436.61
+			]
+		},
+		{
+			"id": "arm-left",
+			"label": "臂左",
+			"transform": "",
+			"part": "#arm-left",
+			"anchor": [
+				155.06,
+				369.2
+			]
+		},
+		{
+			"id": "arm-right",
+			"label": "臂右",
+			"transform": "",
+			"part": "#arm-right",
+			"anchor": [
+				236.01,
+				385.44
+			]
+		},
+		{
+			"id": "sleeve-left",
+			"label": "袖左",
+			"transform": "",
+			"part": "#sleeve-left",
+			"anchor": [
+				159.93,
+				349.99
+			]
+		},
+		{
+			"id": "sleeve-right",
+			"label": "袖右",
+			"transform": "",
+			"part": "#sleeve-right",
+			"anchor": [
+				230.32,
+				346.2
+			]
+		},
+		{
+			"id": "top",
+			"label": "上衣",
+			"transform": "",
+			"part": "#top",
+			"anchor": [
+				193.77,
+				366.5
+			]
+		},
+		{
+			"id": "skirt",
+			"label": "裙",
+			"transform": "",
+			"part": "#skirt",
+			"anchor": [
+				193.5,
+				423.35
+			]
+		},
+		{
+			"id": "belt",
+			"label": "腰带",
+			"transform": "",
+			"part": "#belt",
+			"anchor": [
+				194.04,
+				404.94
+			]
+		},
+		{
+			"id": "bell-a",
+			"label": "铃铛A",
+			"transform": "",
+			"part": "#bell-a",
+			"anchor": [
+				195.67,
+				340.78
+			]
+		},
+		{
+			"id": "bell-b",
+			"label": "铃铛B",
+			"transform": "",
+			"part": "#bell-b",
+			"anchor": [
+				194.32,
+				355.66
+			]
+		},
+		{
+			"id": "collar",
+			"label": "衣领",
+			"transform": "",
+			"part": "#collar",
+			"anchor": [
+				194.59,
+				322.37
+			]
+		},
+		{
+			"id": "face",
+			"label": "脸",
+			"transform": "",
+			"part": "#face",
+			"anchor": [
+				182.41,
+				202.16
+			]
+		},
+		{
+			"id": "eye-white",
+			"label": "眼白",
+			"transform": "",
+			"part": "#eye-white",
+			"anchor": [
+				177.8,
+				230.87
+			]
+		},
+		{
+			"id": "eye-pupil",
+			"label": "瞳",
+			"transform": "",
+			"part": "#eye-pupil",
+			"anchor": [
+				184.57,
+				231.4
+			]
+		},
+		{
+			"id": "eye-brow",
+			"label": "眉",
+			"transform": "",
+			"part": "#eye-brow",
+			"anchor": [
+				180.78,
+				199.19
+			]
+		},
+		{
+			"id": "brow-laugh",
+			"label": "眉",
+			"transform": "",
+			"part": "#brow-laugh",
+			"visible": false,
+			"anchor": [
+				180.78,
+				199.19
+			]
+		},
+		{
+			"id": "mouth",
+			"label": "口",
+			"transform": "",
+			"part": "#mouth-smile",
+			"anchor": [
+				202.44,
+				285.01
+			]
+		},
+		{
+			"id": "blush",
+			"label": "腮红",
+			"transform": "",
+			"part": "#blush",
+			"anchor": [
+				196.47,
+				274.45
+			]
+		},
+		{
+			"id": "whisker",
+			"label": "胡子",
+			"transform": "",
+			"part": "#whisker",
+			"anchor": [
+				184.83,
+				281.22
+			]
+		},
+		{
+			"id": "cat-ear-left",
+			"label": "猫耳（左）",
+			"transform": "",
+			"part": "#cat-ear-left",
+			"anchor": [
+				97.923,
+				92.489
+			]
+		},
+		{
+			"id": "cat-ear-right",
+			"label": "猫耳（右）",
+			"transform": "",
+			"part": "#cat-ear-right",
+			"anchor": [
+				318.03,
+				149.11
+			]
+		},
+		{
+			"id": "hair-outer",
+			"label": "头发外圆",
+			"transform": "",
+			"part": "#hair-outer",
+			"anchor": [
+				192.15,
+				150.72
+			]
+		},
+		{
+			"id": "hair-side",
+			"label": "侧发（右）",
+			"transform": "",
+			"part": "#hair-side",
+			"anchor": [
+				303.14,
+				244.13
+			]
+		},
+		{
+			"id": "hair-tip-left",
+			"label": "发梢（右）",
+			"transform": "",
+			"part": "#hair-tip-left",
+			"anchor": [
+				266.06,
+				243.05
+			]
+		},
+		{
+			"id": "hair-bang",
+			"label": "刘海",
+			"transform": "",
+			"part": "#hair-bang",
+			"anchor": [
+				187,
+				175.63
+			]
+		},
+		{
+			"id": "hair-tip-right",
+			"label": "发梢（左）",
+			"transform": "",
+			"part": "#hair-tip-right",
+			"anchor": [
+				69.52,
+				185.39
+			]
+		},
+		{
+			"id": "hair-highlight",
+			"label": "高光",
+			"transform": "",
+			"part": "#hair-highlight",
+			"anchor": [
+				207.31,
+				131.77
+			]
+		},
+		{
+			"id": "beckon-upper",
+			"label": "手肘手臂",
+			"transform": "",
+			"part": "#beckon-upper",
+			"anchor": [
+				145.85,
+				386.8
+			],
+			"visible": false
+		},
+		{
+			"id": "beckon-fore",
+			"label": "小臂",
+			"transform": "",
+			"part": "#beckon-fore",
+			"anchor": [
+				145.85,
+				387.07
+			]
+		},
+		{
+			"id": "beckon-fist",
+			"label": "拳头",
+			"transform": "",
+			"part": "#beckon-fist",
+			"anchor": [
+				147.626,
+				367.847
+			]
+		},
+		{
+			"id": "coin-a",
+			"label": "招财进宝",
+			"transform": "",
+			"part": "#coin-a",
+			"anchor": [
+				246.03,
+				425.79
+			]
+		},
+		{
+			"id": "coin-b",
+			"label": "招财进宝字",
+			"transform": "",
+			"part": "#coin-b",
+			"anchor": [
+				247.92,
+				424.98
+			]
+		},
+		{
+			"id": "sign-hand",
+			"label": "持标语的手",
+			"transform": "",
+			"part": "#sign-hand",
+			"anchor": [
+				245.21,
+				370.01
+			]
+		},
+		{
+			"id": "coin-a-bak",
+			"label": "招财进宝(备份)",
+			"transform": "",
+			"part": "#coin-a-bak",
+			"anchor": [
+				350.38,
+				520.38
+			],
+			"visible": false
+		},
+		{
+			"id": "coin-b-bak",
+			"label": "招财进宝字(备份)",
+			"transform": "",
+			"part": "#coin-b-bak",
+			"anchor": [
+				324.31,
+				425.74
+			],
+			"visible": false
+		}
+	],
+	"elements": {
+		"#tail": {
+			"box": [
+				0,
+				0,
+				165,
+				98
+			],
+			"psd": [
+				1259,
+				1202,
+				165,
+				98
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#hair-back": {
+			"box": [
+				168,
+				0,
+				457,
+				428
+			],
+			"psd": [
+				1040,
+				564,
+				457,
+				428
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#neck": {
+			"box": [
+				628,
+				0,
+				76,
+				117
+			],
+			"psd": [
+				1231,
+				930,
+				76,
+				117
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#leg-left": {
+			"box": [
+				707,
+				0,
+				58,
+				197
+			],
+			"psd": [
+				1209,
+				1114,
+				58,
+				197
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#leg-right": {
+			"box": [
+				768,
+				0,
+				58,
+				197
+			],
+			"psd": [
+				1268,
+				1117,
+				58,
+				197
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#arm-left": {
+			"box": [
+				829,
+				0,
+				87,
+				118
+			],
+			"psd": [
+				1152,
+				1032,
+				87,
+				118
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#arm-right": {
+			"box": [
+				1017,
+				0,
+				98,
+				198
+			],
+			"psd": [
+				1296,
+				1022,
+				98,
+				198
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#sleeve-left": {
+			"box": [
+				919,
+				0,
+				95,
+				119
+			],
+			"psd": [
+				1157,
+				996,
+				95,
+				119
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#sleeve-right": {
+			"box": [
+				1118,
+				0,
+				95,
+				119
+			],
+			"psd": [
+				1287,
+				989,
+				95,
+				119
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#top": {
+			"box": [
+				1216,
+				0,
+				166,
+				170
+			],
+			"psd": [
+				1184,
+				1001,
+				166,
+				170
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#skirt": {
+			"box": [
+				1385,
+				0,
+				191,
+				124
+			],
+			"psd": [
+				1171,
+				1129,
+				191,
+				124
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#belt": {
+			"box": [
+				1579,
+				0,
+				169,
+				56
+			],
+			"psd": [
+				1183,
+				1129,
+				169,
+				56
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#bell-a": {
+			"box": [
+				1751,
+				0,
+				113,
+				85
+			],
+			"psd": [
+				1214,
+				996,
+				113,
+				85
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#bell-b": {
+			"box": [
+				1867,
+				0,
+				46,
+				46
+			],
+			"psd": [
+				1245,
+				1043,
+				46,
+				46
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#collar": {
+			"box": [
+				1916,
+				0,
+				123,
+				65
+			],
+			"psd": [
+				1207,
+				972,
+				123,
+				65
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#face": {
+			"box": [
+				2042,
+				0,
+				416,
+				373
+			],
+			"psd": [
+				1038,
+				596,
+				416,
+				373
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#eye-white": {
+			"box": [
+				2461,
+				0,
+				275,
+				145
+			],
+			"psd": [
+				1100,
+				763,
+				275,
+				145
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#eye-pupil": {
+			"box": [
+				2739,
+				0,
+				218,
+				111
+			],
+			"psd": [
+				1141,
+				781,
+				218,
+				111
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#eye-brow": {
+			"box": [
+				3175,
+				0,
+				306,
+				38
+			],
+			"psd": [
+				1090,
+				758,
+				306,
+				38
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#brow-closed": {
+			"box": [
+				3484,
+				0,
+				299,
+				51
+			],
+			"psd": [
+				1093,
+				829,
+				299,
+				51
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#brow-smile": {
+			"box": [
+				3786,
+				0,
+				306,
+				38
+			],
+			"psd": [
+				1094,
+				811,
+				306,
+				38
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#brow-laugh": {
+			"box": [
+				4095,
+				0,
+				273,
+				136
+			],
+			"psd": [
+				1103,
+				748,
+				273,
+				136
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#mouth-smile": {
+			"box": [
+				4371,
+				0,
+				24,
+				15
+			],
+			"psd": [
+				1271,
+				928,
+				24,
+				15
+			],
+			"scale": 0.5413,
+			"invisible": false
+		},
+		"#mouth-laugh": {
+			"box": [
+				4398,
+				0,
+				34,
+				38
+			],
+			"psd": [
+				1258,
+				908,
+				34,
+				38
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#mouth-tongue": {
+			"box": [
+				4435,
+				0,
+				46,
+				31
+			],
+			"psd": [
+				1269,
+				919,
+				46,
+				31
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#mouth-surprise": {
+			"box": [
+				4484,
+				0,
+				40,
+				47
+			],
+			"psd": [
+				1267,
+				905,
+				40,
+				47
+			],
+			"scale": 0.5415,
+			"invisible": true
+		},
+		"#blush": {
+			"box": [
+				4527,
+				0,
+				202,
+				18
+			],
+			"psd": [
+				1171,
+				907,
+				202,
+				18
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#whisker": {
+			"box": [
+				4732,
+				0,
+				283,
+				89
+			],
+			"psd": [
+				1109,
+				884,
+				283,
+				89
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#cat-ear-left": {
+			"box": [
+				5018,
+				0,
+				118,
+				182
+			],
+			"psd": [
+				1028,
+				483,
+				118,
+				182
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#cat-ear-right": {
+			"box": [
+				5139,
+				0,
+				155,
+				251
+			],
+			"psd": [
+				1419,
+				559,
+				155,
+				251
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#hair-outer": {
+			"box": [
+				5297,
+				0,
+				562,
+				311
+			],
+			"psd": [
+				983,
+				532,
+				562,
+				311
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#hair-side": {
+			"box": [
+				5862,
+				0,
+				146,
+				232
+			],
+			"psd": [
+				1396,
+				744,
+				146,
+				232
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#hair-tip-left": {
+			"box": [
+				6011,
+				0,
+				91,
+				212
+			],
+			"psd": [
+				1355,
+				752,
+				91,
+				212
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#hair-bang": {
+			"box": [
+				6105,
+				0,
+				113,
+				137
+			],
+			"psd": [
+				1198,
+				665,
+				113,
+				137
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#hair-tip-right": {
+			"box": [
+				6221,
+				0,
+				59,
+				197
+			],
+			"psd": [
+				1008,
+				653,
+				59,
+				197
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#hair-highlight": {
+			"box": [
+				6870,
+				0,
+				404,
+				141
+			],
+			"psd": [
+				1090,
+				582,
+				404,
+				141
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#beckon-upper": {
+			"box": [
+				6283,
+				0,
+				55,
+				111
+			],
+			"psd": [
+				1151,
+				1068,
+				55,
+				111
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#beckon-fore": {
+			"box": [
+				6341,
+				0,
+				55,
+				110
+			],
+			"psd": [
+				1151,
+				1069,
+				55,
+				110
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#beckon-fist": {
+			"box": [
+				6399,
+				0,
+				80,
+				65
+			],
+			"psd": [
+				1137,
+				1053,
+				80,
+				65
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#coin-a": {
+			"box": [
+				6482,
+				0,
+				201,
+				201
+			],
+			"psd": [
+				1263,
+				1095,
+				201,
+				201
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#coin-b": {
+			"box": [
+				6686,
+				0,
+				98,
+				104
+			],
+			"psd": [
+				1318,
+				1142,
+				98,
+				104
+			],
+			"scale": 0.5414,
+			"invisible": false
+		},
+		"#sign-hand": {
+			"box": [
+				6787,
+				0,
+				80,
+				65
+			],
+			"psd": [
+				1322,
+				1060,
+				80,
+				65
+			],
+			"scale": 0.5415,
+			"invisible": false
+		},
+		"#coin-a-bak": {
+			"box": [
+				7277,
+				0,
+				458,
+				458
+			],
+			"psd": [
+				606,
+				1356,
+				458,
+				458
+			],
+			"scale": 0.22,
+			"invisible": true
+		},
+		"#coin-b-bak": {
+			"box": [
+				7738,
+				0,
+				221,
+				234
+			],
+			"psd": [
+				733,
+				1463,
+				221,
+				234
+			],
+			"scale": 0.22,
+			"invisible": true
+		}
+	}
+}

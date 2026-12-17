@@ -1,0 +1,80 @@
+{
+  "$schema": "SOPP/actions@1",
+  "$comment": "actions 只写 clip 引用与调度：一次性动作 { animation, exclusive, ui, onStart, onStop }，交互动作 { drag }；动画定义全部在 animations.json 的 clips。",
+  "actions": {
+    "pat-head": {
+      "label": "摸头",
+      "exclusive": true,
+      "ui": {
+        "button": false
+      },
+      "onStart": {
+        "emotion": "enjoy"
+      },
+      "onStop": {
+        "restore": false,
+        "lines": {
+          "content": "你好"
+        },
+        "$comment": "优先级 lines > emotion > restore"
+      },
+      "drag": {
+        "trigger": {
+          "regions": [
+            "head",
+            "mouth"
+          ],
+          "layers": [
+            "hair-outer",
+            "hair-highlight",
+            "hair-bang",
+            "hair-tip-right",
+            "hair-side",
+            "hair-tip-left"
+          ],
+          "startThresholdPx": 6,
+          "comment": "按住头部任意头发层并移动超过 6px 才算摸头；按住不动松开仍算普通点击"
+        },
+        "input": {
+          "referencePx": 400,
+          "travelPx": 160,
+          "wavePeriodMs": 900
+        },
+        "releaseMs": 260,
+        "animations": [
+          "pat-head_dx_1"
+        ],
+        "holdOnRelease": false
+      }
+    },
+    "nod": {
+      "label": "点头",
+      "exclusive": true,
+      "ui": {
+        "button": true,
+        "label": "点头"
+      },
+      "onStop": {
+        "restore": true,
+        "emotion": "normal",
+        "lines": {
+          "content": "（点头结束）"
+        }
+      },
+      "$comment": "绕 heads.pivot [190,272] 摆动；整颗头 + 头发 + 五官 + 命中区一起动，眼睛不会飞出脸。",
+      "animation": "nodClip"
+    },
+    "turn-around": {
+      "label": "转身",
+      "ui": {
+        "button": true,
+        "label": "转身"
+      },
+      "onStop": {
+        "restore": true
+      },
+      "$comment": "rigid 分组 all 绕 [200,300] 侧身（scaleX 过 0）。前端也可用 sopp_flipGroupX('all') 直接镜像。",
+      "animation": "turn-aroundClip"
+    }
+  }
+}
