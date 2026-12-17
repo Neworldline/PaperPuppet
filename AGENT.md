@@ -78,7 +78,7 @@ stage.html / 宿主页面
 | :--- | :--- | :--- |
 | 1. 美术拆层准备 | `<source>.psd` | 任何需要独立运动、眨眼、换表情或视线跟随的部位（如后发、发梢、眼白、瞳孔、闭眼、各口型、脸红、左右臂）必须拆为独立可见图层；隐藏层/隐藏组不会被导出。**图层名与组名不可重名，且组名不能与图层名交叉重名**。 |
 | 2. 拆层生成图集 | `character.png` + `character.json` | 需 `pip install "psd-tools>=1.7.0"`，在根目录运行：<br>`python tools/psd2layers.py --datas path/to/art.psd characters/<char-id>/character.png`<br>（注意不要加 `--frame`，该参数会画品红调试边框）。 |
-| 3. 生成基础三件套 | `image.json`、`layout.json`、`skeleton.json` | **方式 A（脚本自动生成）**：<br>`python tools/layers2model.py --json characters/<char-id>/character.json --dir characters/<char-id> --scale <k> --origin <ox> <oy> --canvas 400 600 --write`<br>**方式 B（AI 直接转换）**：读取 `character.json` 与 `characters/demo/image.json`、`layout.json`，将中文/杂乱图层名整理为语义英文 ID，并顺手把同部位多形态（如 `mouth-*`、`eye-pupil-*`）归并为 `layout.bindings[layerId].variants`。 |
+| 3. 生成基础三件套 | `image.json`、`layout.json`、`skeleton.json` | **推荐（AI 参考 demo 生成）**：先读 `characters/<char-id>/character.json`（`psd2layers.py --datas` 产物），并以 `characters/demo/` 的 `image.json`、`layout.json`、`skeleton.json` 为结构与命名范本，生成新角色三件套：把中文/杂乱图层名整理为语义英文 ID，将同部位多形态（如 `mouth-*`、`eye-pupil-*`）归并为 `layout.bindings[layerId].variants`，骨骼树 `pivot` 与 `layout.parts[href].place` 的写法照 demo 对齐。<br>**备选方案（脚本自动生成，仅在图层名已规范 / 只需快速出草稿时用）**：`python tools/layers2model.py --json characters/<char-id>/character.json --dir characters/<char-id> --scale <k> --origin <ox> <oy> --canvas 400 600 --write`；生成后仍需对照 demo 三件套复核语义 ID 与 variants。 |
 | 4. 补全动态与交互配置 | `animations.json`、`actions.json`、`gaze.json` | 补写眨眼名单、命名表情预设、待机循环/互动关键帧动画、摸头/点击动作与视线分组参数。 |
 | 5. 补全人设与日程 | `persona.json`、`schedule.json` | 编写人设资料、气泡样式、触发器、台词库、节日台词包及可选日程暂离规则。 |
 | 6. 登记清单（必做！） | `characters/manifest.json` | **在 `available` 数组中新增该角色条目**。 |
